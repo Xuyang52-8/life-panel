@@ -1,0 +1,594 @@
+package com.systempanel.app.ui
+
+import android.app.Application
+import androidx.glance.appwidget.updateAll
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.systempanel.app.api.DeepSeekClient
+import com.systempanel.app.api.InitImportResponse
+import com.systempanel.app.api.SuggestSkill
+import com.systempanel.app.data.ActionLogEntity
+import com.systempanel.app.data.AttributeEntity
+import com.systempanel.app.data.DailyReportEntity
+import com.systempanel.app.data.DeltaRecordEntity
+import com.systempanel.app.data.PanelDatabase
+import com.systempanel.app.data.SettingsStore
+import com.systempanel.app.data.ThoughtEntity
+import com.systempanel.app.data.WealthAccountEntity
+import com.systempanel.app.data.WealthLogEntity
+import com.systempanel.app.data.WeeklyReportEntity
+import com.systempanel.app.engine.StatEngine
+import com.systempanel.app.engine.Targets
+import com.systempanel.app.location.LocationHelper
+import com.systempanel.app.widget.PanelWidget
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.Calendar
+
+/** 主 ViewModel：聚合 Room Flow 供 UI 实时刷新，承载判定/分流/申诉/简报/想法/财富/导入/主题等操作 */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = PanelDatabase.get(application)
+    private val settings = SettingsStore(application)
+    private val engine = StatEngine(db, settings)
+    private val api = DeepSeekClient()
+
+    // ---------- Room Flow（界面实时数据源） ----------
+
+    /** 全部属性（按 sortOrder 排序） */
+    val attributes: StateFlow<List<AttributeEntity>> =
+        db.attributeDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** HP */
+    val hp: StateFlow<Double> =
+        kotlinx.coroutines.flow.flow {
+            db.hpDao().observe().collect { emit(it?.value ?: Targets.INITIAL_HP) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), Targets.INITIAL_HP)
+
+    /** 今日日志（录入页列表） */
+    val todayLogs: StateFlow<List<ActionLogEntity>> =
+        kotlinx.coroutines.flow.flow {
+            val start = engine.dayStartMillis()
+            emit(start to start + 24L * 3600 * 1000)
+        }.flatMapLatest { (start, end) ->
+            db.actionLogDao().observeRange(start, end)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 历史简报（按日期倒序） */
+    val reports: StateFlow<List<DailyReportEntity>> =
+        db.dailyReportDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 想法时间流（v0.2 §4） */
+    val thoughts: StateFlow<List<ThoughtEntity>> =
+        db.thoughtDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 想法周报历史（按周倒序） */
+    val weeklyReports: StateFlow<List<WeeklyReportEntity>> =
+        db.weeklyReportDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 财富账户（v0.2 §5 余额制） */
+    val wealthAccounts: StateFlow<List<WealthAccountEntity>> =
+        db.wealthAccountDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 余额调整日志 */
+    val wealthLogs: StateFlow<List<WealthLogEntity>> =
+        db.wealthLogDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** DeepSeek API Key */
+    val apiKey: StateFlow<String> =
+        settings.apiKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    /** 当前主题键（v0.2 §7：night/qing/paper） */
+    val themeKey: StateFlow<String> =
+        settings.themeKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.THEME_NIGHT)
+
+    // ---------- 操作状态 ----------
+
+    private val _busy = MutableStateFlow(false)       // 判定/申诉/简报/周报/导入进行中
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null) // 错误/提示信息
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    /** AI 建议的新技能（待用户确认，v0.2 §1） */
+    private val _pendingSkillSuggestion = MutableStateFlow<SuggestSkill?>(null)
+    val pendingSkillSuggestion: StateFlow<SuggestSkill?> = _pendingSkillSuggestion.asStateFlow()
+
+    /** 初始化导入预览（AI 解析结果，待用户确认，v0.2 §6） */
+    private val _initPreview = MutableStateFlow<InitImportResponse?>(null)
+    val initPreview: StateFlow<InitImportResponse?> = _initPreview.asStateFlow()
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    /** 某 target 的变动时间线（详情页用，倒序） */
+    fun deltaRecordsFor(target: String): Flow<List<DeltaRecordEntity>> =
+        db.deltaRecordDao().observeByTarget(target)
+
+    // ---------- 录入：统一入口，AI 分流（v0.2 §4） ----------
+
+    /**
+     * 提交录入（统一入口）：
+     * route=action → 判定写属性；route=thought → 写想法集；route=mixed → 两者都做。
+     * 未配置 API key → 仅存草稿日志。
+     */
+    fun submitEntry(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || _busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    // 草稿：判定功能不可用但可存草稿日志（SPEC §5）
+                    db.actionLogDao().insert(
+                        ActionLogEntity(
+                            createdAt = System.currentTimeMillis(),
+                            rawText = text,
+                            judgmentsJson = "",
+                            appliedDeltasJson = "",
+                            comment = "草稿：未配置 API Key，未判定。请到设置页填写。",
+                            appealed = 0
+                        )
+                    )
+                    _message.value = "已存草稿（未配置 API Key，请到设置页填写后可判定）"
+                    return@launch
+                }
+
+                val snapshot = buildAttributeSnapshot()
+                val result = api.judge(key, text, snapshot)
+                result.onSuccess { outcome ->
+                    val parsed = outcome.parsed
+                    val route = parsed.route.lowercase()
+                    // 想法部分：thought / mixed 都写想法集（不写属性分）
+                    if (route == "thought" || route == "mixed") {
+                        saveThought(text)
+                    }
+                    // 行动部分：action / mixed 都走判定流程
+                    if (route != "thought") {
+                        // 引擎本地算分（绝不直接接受 AI 给的数值）
+                        val detail = engine.applyJudgment(parsed.judgments, parsed.hp)
+                        db.actionLogDao().insert(
+                            ActionLogEntity(
+                                createdAt = System.currentTimeMillis(),
+                                rawText = text,
+                                judgmentsJson = outcome.rawJson,
+                                appliedDeltasJson = engine.serializeApplied(detail),
+                                comment = parsed.comment,
+                                appealed = 0
+                            )
+                        )
+                    }
+                    // AI 建议新技能 → 弹窗待用户确认
+                    parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
+                    // 判定应用后刷新 Widget
+                    PanelWidget().updateAll(getApplication())
+                    _message.value = when (route) {
+                        "thought" -> "已记入想法集"
+                        "mixed" -> "已判定行动，并记入想法集"
+                        else -> null
+                    }
+                }.onFailure { e ->
+                    _message.value = "判定失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /** 写一条想法（可选定位：已授权则取大概地名，失败静默留空） */
+    private suspend fun saveThought(text: String) {
+        val place = LocationHelper.fetchCoarsePlace(getApplication())
+        db.thoughtDao().insert(
+            ThoughtEntity(
+                createdAt = System.currentTimeMillis(),
+                text = text,
+                locationName = place?.name,
+                lat = place?.lat,
+                lng = place?.lng,
+                clusterLabel = null
+            )
+        )
+    }
+
+    // ---------- 申诉 ----------
+
+    /** 申诉：原判定 JSON + 申诉理由重新请求，终审结果覆盖旧变动 */
+    fun appeal(logId: Long, reason: String) {
+        if (reason.isBlank() || _busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    _message.value = "未配置 API Key，无法申诉"
+                    return@launch
+                }
+                val log = db.actionLogDao().getById(logId) ?: return@launch
+                val appealContext = "原判定 JSON：\n${log.judgmentsJson}\n\n用户申诉理由：\n$reason"
+                val result = api.judge(
+                    apiKey = key,
+                    rawText = log.rawText,
+                    attributeSnapshot = buildAttributeSnapshot(),
+                    appealContext = appealContext
+                )
+                result.onSuccess { outcome ->
+                    // 应用终审：回滚旧值 + 加新值（引擎内部完成，写 appeal 记录）
+                    val detail = engine.applyAppeal(
+                        logId = logId,
+                        newJudgments = outcome.parsed.judgments,
+                        newHpSignal = outcome.parsed.hp
+                    )
+                    // 覆盖日志为终审结果
+                    db.actionLogDao().update(
+                        log.copy(
+                            judgmentsJson = outcome.rawJson,
+                            appliedDeltasJson = engine.serializeApplied(detail),
+                            comment = outcome.parsed.comment,
+                            appealed = 1
+                        )
+                    )
+                    PanelWidget().updateAll(getApplication())
+                    _message.value = "申诉已完成终审"
+                }.onFailure { e ->
+                    _message.value = "申诉失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // ---------- 动态技能（v0.2 §1） ----------
+
+    /** 用户确认采纳 AI 建议的技能 */
+    fun acceptSkillSuggestion() {
+        val suggestion = _pendingSkillSuggestion.value ?: return
+        _pendingSkillSuggestion.value = null
+        addSkill(suggestion.name)
+    }
+
+    /** 用户拒绝 AI 建议的技能 */
+    fun dismissSkillSuggestion() {
+        _pendingSkillSuggestion.value = null
+    }
+
+    /** 新建技能（面板技能卡"＋添加技能"或 AI 建议确认） */
+    fun addSkill(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            engine.addSkill(name)
+            PanelWidget().updateAll(getApplication())
+            _message.value = "已添加技能「${name.trim()}」（初始值 ${Targets.fmt(Targets.NEW_SKILL_INITIAL)}）"
+        }
+    }
+
+    /** 手动调整技能数值（详情页直接改分） */
+    fun adjustSkillValue(target: String, newValue: Double, note: String) {
+        viewModelScope.launch {
+            engine.adjustSkillValue(target, newValue, note)
+            PanelWidget().updateAll(getApplication())
+            _message.value = "技能数值已调整"
+        }
+    }
+
+    // ---------- 简报 ----------
+
+    /** 生成今日简报：当日日志 + 属性变动 + 断档警告 + 今日碎碎念 → AI 日报（300 字内） */
+    fun generateTodayReport() {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    _message.value = "未配置 API Key，无法生成简报"
+                    return@launch
+                }
+                val summary = buildReportSummary()
+                val result = api.generateReport(key, summary)
+                result.onSuccess { content ->
+                    db.dailyReportDao().upsert(
+                        DailyReportEntity(
+                            date = engine.todayStr(),
+                            content = content.trim(),
+                            createdAt = System.currentTimeMillis()
+                        )
+                    )
+                }.onFailure { e ->
+                    _message.value = "简报生成失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // ---------- 想法周报（v0.2 §4） ----------
+
+    /** 生成本周想法周报：近 7 天全部想法（超长截断保留最近 200 条）→ AI 聚类 + 点评 */
+    fun generateWeeklyReport() {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    _message.value = "未配置 API Key，无法生成周报"
+                    return@launch
+                }
+                val now = System.currentTimeMillis()
+                val weekThoughts = db.thoughtDao()
+                    .getRange(now - 7L * 24 * 3600 * 1000, now + 60_000)
+                    .takeLast(200) // 超长截断保留最近 200 条
+                if (weekThoughts.isEmpty()) {
+                    _message.value = "近 7 天没有想法，先念叨几句吧"
+                    return@launch
+                }
+                // 编号列表供 AI 聚类与回填标签
+                val indexed = weekThoughts.mapIndexed { i, t -> "[$i] ${t.text}" }
+                    .joinToString("\n")
+                val result = api.generateWeeklyReport(key, indexed)
+                result.onSuccess { resp ->
+                    // 回填每条想法的临时标签
+                    resp.labels.forEach { label ->
+                        weekThoughts.getOrNull(label.i)?.let { thought ->
+                            db.thoughtDao().update(thought.copy(clusterLabel = label.label))
+                        }
+                    }
+                    // 存周报（主键为本周周一日期）
+                    db.weeklyReportDao().upsert(
+                        WeeklyReportEntity(
+                            weekStartDate = currentWeekStartDate(),
+                            content = resp.report.trim(),
+                            createdAt = System.currentTimeMillis()
+                        )
+                    )
+                    _message.value = "本周想法周报已生成"
+                }.onFailure { e ->
+                    _message.value = "周报生成失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /** 本周周一的 yyyy-MM-dd（周报主键） */
+    private fun currentWeekStartDate(): String {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+        return engine.todayStr(cal.timeInMillis)
+    }
+
+    // ---------- 财富（v0.2 §5 余额制三桶） ----------
+
+    /** 新增账户 */
+    fun addWealthAccount(name: String, bucket: String, initialBalance: Double) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            db.wealthAccountDao().insert(
+                WealthAccountEntity(
+                    name = name.trim(),
+                    bucket = bucket,
+                    balance = initialBalance,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            _message.value = "账户已添加"
+        }
+    }
+
+    /** 删除账户 */
+    fun deleteWealthAccount(id: Long) {
+        viewModelScope.launch {
+            db.wealthAccountDao().deleteById(id)
+            _message.value = "账户已删除"
+        }
+    }
+
+    /** 修改账户余额（写一条调整日志 WealthLogEntity） */
+    fun updateWealthBalance(accountId: Long, newBalance: Double, note: String) {
+        viewModelScope.launch {
+            val account = db.wealthAccountDao().getById(accountId) ?: return@launch
+            val now = System.currentTimeMillis()
+            db.wealthLogDao().insert(
+                WealthLogEntity(
+                    accountId = accountId,
+                    oldBalance = account.balance,
+                    newBalance = newBalance,
+                    createdAt = now,
+                    note = note.trim()
+                )
+            )
+            db.wealthAccountDao().update(account.copy(balance = newBalance, updatedAt = now))
+            _message.value = "余额已更新"
+        }
+    }
+
+    // ---------- 初始化导入（v0.2 §6 评估档案） ----------
+
+    /** 第一步：粘贴档案 → AI 解析为各 target 初始值预览 */
+    fun previewInitImport(profileText: String) {
+        if (profileText.isBlank() || _busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    _message.value = "未配置 API Key，无法解析档案"
+                    return@launch
+                }
+                val result = api.parseInitProfile(key, profileText)
+                result.onSuccess { resp ->
+                    if (resp.values.isEmpty()) {
+                        _message.value = "未能从档案中解析出有效属性，请补充更多描述"
+                    } else {
+                        _initPreview.value = resp
+                    }
+                }.onFailure { e ->
+                    _message.value = "档案解析失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /** 第二步：用户确认预览 → 覆盖写入属性值（每条写 init 记录） */
+    fun confirmInitImport() {
+        val preview = _initPreview.value ?: return
+        _initPreview.value = null
+        viewModelScope.launch {
+            engine.applyInitImport(
+                values = preview.values.associate { it.target to it.value },
+                evidences = preview.values.associate { it.target to it.evidence }
+            )
+            PanelWidget().updateAll(getApplication())
+            _message.value = "评估档案已导入，属性初始值已更新"
+        }
+    }
+
+    /** 取消导入预览 */
+    fun dismissInitImport() {
+        _initPreview.value = null
+    }
+
+    // ---------- 设置 ----------
+
+    /** 保存 API Key 到 DataStore */
+    fun saveApiKey(key: String) {
+        viewModelScope.launch {
+            settings.setApiKey(key)
+            _message.value = "API Key 已保存"
+        }
+    }
+
+    /** 切换主题（v0.2 §7，全 App 即时生效） */
+    fun setTheme(themeKey: String) {
+        viewModelScope.launch {
+            settings.setThemeKey(themeKey)
+        }
+    }
+
+    // ---------- 内部工具 ----------
+
+    /** 当前属性快照文本（供 AI 了解基数；含动态技能） */
+    private suspend fun buildAttributeSnapshot(): String {
+        val attrs = db.attributeDao().getAll()
+        val hpValue = db.hpDao().get()?.value ?: Targets.INITIAL_HP
+        return buildString {
+            append("HP=").append(Targets.fmt(hpValue)).append("\n")
+            attrs.forEach { a ->
+                append(a.target)
+                    .append("(").append(a.displayName).append(")")
+                    .append("=").append(Targets.fmt(a.value))
+                    .append(" 连续未行动").append(a.missedDays).append("天\n")
+            }
+        }
+    }
+
+    /** 简报输入汇总：当日日志 + 属性变动 + 断档警告 + 今日碎碎念（v0.2 §4 附加段落） */
+    private suspend fun buildReportSummary(): String {
+        val dayStart = engine.dayStartMillis()
+        val dayEnd = dayStart + 24L * 3600 * 1000
+        val logs = db.actionLogDao().getRange(dayStart, dayEnd)
+        val attrs = db.attributeDao().getAll()
+        val hpValue = db.hpDao().get()?.value ?: Targets.INITIAL_HP
+        val attrNames = attrs.associate { it.target to it.displayName }
+        return buildString {
+            append("【今日行动日志】\n")
+            if (logs.isEmpty()) {
+                append("（今日无行动记录）\n")
+            } else {
+                logs.forEach { log ->
+                    append("- ").append(log.rawText)
+                    val detail = engine.parseApplied(log.appliedDeltasJson)
+                    if (detail != null && detail.deltas.isNotEmpty()) {
+                        append(" → ")
+                        append(
+                            detail.deltas.joinToString(", ") { d ->
+                                val sign = if (d.delta >= 0) "+" else ""
+                                "${attrNames[d.target] ?: d.target}$sign${Targets.fmt(d.delta)}"
+                            }
+                        )
+                    }
+                    if (detail != null && detail.hpDelta != 0.0) {
+                        val sign = if (detail.hpDelta >= 0) "+" else ""
+                        append(" HP$sign${Targets.fmt(detail.hpDelta)}")
+                    }
+                    append("\n")
+                }
+            }
+            append("\n【当前属性（今日变动）】\n")
+            append("HP=").append(Targets.fmt(hpValue)).append("\n")
+            attrs.forEach { a ->
+                val sign = if (a.todayDelta >= 0) "+" else ""
+                append(a.displayName).append("=")
+                    .append(Targets.fmt(a.value))
+                    .append("（今日").append(sign).append(Targets.fmt(a.todayDelta)).append("）\n")
+            }
+            append("\n【断档警告】\n")
+            val warned = attrs.filter { it.missedDays >= 2 }
+            if (warned.isEmpty()) {
+                append("（无）\n")
+            } else {
+                warned.forEach { a ->
+                    if (a.missedDays >= 3) {
+                        append(a.displayName)
+                            .append(" 衰减中 −").append(Targets.fmt(engine.currentDecayRate(a.missedDays)))
+                            .append("/天\n")
+                    } else {
+                        append(a.displayName).append(" 已冻结2天，明日开始衰减\n")
+                    }
+                }
+            }
+            // v0.2 §4：附加"今日碎碎念X条+高频词"段落
+            val todayThoughts = db.thoughtDao().getRange(dayStart, dayEnd)
+            append("\n【今日碎碎念】\n")
+            if (todayThoughts.isEmpty()) {
+                append("（今日无碎碎念）")
+            } else {
+                append("共").append(todayThoughts.size).append("条，高频词：")
+                    .append(highFrequencyWords(todayThoughts.map { it.text }))
+                    .append("\n")
+                todayThoughts.takeLast(10).forEach { append("- ").append(it.text).append("\n") }
+            }
+        }
+    }
+
+    /** 简易高频词：中文二字串频次统计取前 5（碎碎念段落用） */
+    private fun highFrequencyWords(texts: List<String>): String {
+        val counter = mutableMapOf<String, Int>()
+        texts.forEach { text ->
+            val clean = text.filter { it in '一'..'鿿' } // 只留中文字符
+            for (i in 0 until clean.length - 1) {
+                val gram = clean.substring(i, i + 2)
+                counter[gram] = (counter[gram] ?: 0) + 1
+            }
+        }
+        return counter.entries
+            .filter { it.value >= 2 }
+            .sortedByDescending { it.value }
+            .take(5)
+            .joinToString("、") { "${it.key}(${it.value})" }
+            .ifBlank { "（无明显高频词）" }
+    }
+}

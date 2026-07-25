@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色强制主题：基于平台深色 Material 主题，具体配色由 Compose 主题接管 -->
+    <style name="Theme.SystemPanel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1116</item>
+        <item name="android:statusBarColor">#0E1116</item>
+        <item name="android:navigationBarColor">#0E1116</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
