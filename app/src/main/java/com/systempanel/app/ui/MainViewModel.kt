@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.systempanel.app.api.ApiConfig
+import com.systempanel.app.api.ApiException
 import com.systempanel.app.api.DeepSeekClient
 import com.systempanel.app.api.InitImportResponse
 import com.systempanel.app.api.SuggestSkill
@@ -40,7 +42,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val db = PanelDatabase.get(application)
     private val settings = SettingsStore(application)
     private val engine = StatEngine(db, settings)
-    private val api = DeepSeekClient()
+
+    /**
+     * DeepSeek 客户端（v0.2.1 修1 模型兼容层）：
+     * 每次请求实时读取 DataStore 的 key/baseUrl/model；
+     * 400 模型错误自动切换成功后，把新模型名持久化并 toast 提示。
+     */
+    private val api = DeepSeekClient(
+        configProvider = {
+            ApiConfig(
+                apiKey = settings.apiKey.first(),
+                baseUrl = settings.apiBaseUrl.first(),
+                model = settings.apiModel.first()
+            )
+        },
+        onModelAutoSwitch = { newModel ->
+            settings.setApiModel(newModel)
+            _message.value = "模型已自动切换为 $newModel"
+        }
+    )
 
     // ---------- Room Flow（界面实时数据源） ----------
 
@@ -93,6 +113,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val apiKey: StateFlow<String> =
         settings.apiKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
+    /** API 模型名（v0.2.1，设置页可改；400 自动容错成功后也会更新） */
+    val apiModel: StateFlow<String> =
+        settings.apiModel.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_API_MODEL)
+
+    /** API Base URL（v0.2.1，设置页"高级"折叠中可改） */
+    val apiBaseUrl: StateFlow<String> =
+        settings.apiBaseUrl.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_API_BASE_URL)
+
+    /** 新手引导是否已完成（v0.2.1 修5；初始 true 避免首帧闪弹，DataStore 读出后为准） */
+    val onboardingDone: StateFlow<Boolean> =
+        settings.onboardingDone.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     /** 当前主题键（v0.2 §7：night/qing/paper） */
     val themeKey: StateFlow<String> =
         settings.themeKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.THEME_NIGHT)
@@ -112,6 +144,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 初始化导入预览（AI 解析结果，待用户确认，v0.2 §6） */
     private val _initPreview = MutableStateFlow<InitImportResponse?>(null)
     val initPreview: StateFlow<InitImportResponse?> = _initPreview.asStateFlow()
+
+    /** 测试连接结果（v0.2.1 修2：设置页/新手引导共用；null 表示未测试） */
+    data class ConnTestState(
+        val running: Boolean = false,
+        val success: Boolean = false,
+        val message: String = "",  // 人话主文案
+        val detail: String = ""    // 原始错误（"查看详情"展开）
+    )
+
+    private val _connTest = MutableStateFlow<ConnTestState?>(null)
+    val connTest: StateFlow<ConnTestState?> = _connTest.asStateFlow()
 
     fun clearMessage() {
         _message.value = null
@@ -136,61 +179,129 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val key = settings.apiKey.first()
                 if (key.isBlank()) {
-                    // 草稿：判定功能不可用但可存草稿日志（SPEC §5）
-                    db.actionLogDao().insert(
-                        ActionLogEntity(
-                            createdAt = System.currentTimeMillis(),
-                            rawText = text,
-                            judgmentsJson = "",
-                            appliedDeltasJson = "",
-                            comment = "草稿：未配置 API Key，未判定。请到设置页填写。",
-                            appealed = 0
-                        )
-                    )
-                    _message.value = "已存草稿（未配置 API Key，请到设置页填写后可判定）"
+                    // 草稿：判定功能不可用但可存草稿日志（SPEC §5）；
+                    // v0.2.1 修3：标记 pending，配置好 key 后可在今日日志点按重试，内容不丢
+                    insertPendingLog(text, "草稿：未配置 API Key，未判定。请到设置页填写后点按本条重试。")
+                    _message.value = "已存草稿（未配置 API Key，配置后可在今日日志点按重试）"
                     return@launch
                 }
 
                 val snapshot = buildAttributeSnapshot()
-                val result = api.judge(key, text, snapshot)
+                val result = api.judge(text, snapshot)
                 result.onSuccess { outcome ->
-                    val parsed = outcome.parsed
-                    val route = parsed.route.lowercase()
-                    // 想法部分：thought / mixed 都写想法集（不写属性分）
-                    if (route == "thought" || route == "mixed") {
-                        saveThought(text)
-                    }
-                    // 行动部分：action / mixed 都走判定流程
-                    if (route != "thought") {
-                        // 引擎本地算分（绝不直接接受 AI 给的数值）
-                        val detail = engine.applyJudgment(parsed.judgments, parsed.hp)
-                        db.actionLogDao().insert(
-                            ActionLogEntity(
-                                createdAt = System.currentTimeMillis(),
-                                rawText = text,
-                                judgmentsJson = outcome.rawJson,
-                                appliedDeltasJson = engine.serializeApplied(detail),
-                                comment = parsed.comment,
-                                appealed = 0
-                            )
-                        )
-                    }
-                    // AI 建议新技能 → 弹窗待用户确认
-                    parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
-                    // 判定应用后刷新 Widget
-                    PanelWidget().updateAll(getApplication())
-                    _message.value = when (route) {
+                    applyJudgeOutcome(text, outcome)
+                    _message.value = when (outcome.parsed.route.lowercase()) {
                         "thought" -> "已记入想法集"
                         "mixed" -> "已判定行动，并记入想法集"
                         else -> null
                     }
                 }.onFailure { e ->
-                    _message.value = "判定失败：${e.message ?: "网络错误"}"
+                    // v0.2.1 修3 录入防丢：判定失败也写入 ActionLog（judgeStatus=pending），
+                    // 今日日志显示"判定失败 · 点按重试"，绝不让用户输入无声丢失
+                    insertPendingLog(text, "判定失败：${e.message ?: "网络错误"}")
+                    _message.value = "判定失败（${e.message ?: "网络错误"}），录入已保存，可在今日日志点按重试"
                 }
             } finally {
                 _busy.value = false
             }
         }
+    }
+
+    /**
+     * 重试判定（v0.2.1 修3）：今日日志中 pending 的录入，用当前配置重新判定。
+     * 成功后覆盖该日志为正常判定结果（judgeStatus=done）。
+     */
+    fun retryJudge(logId: Long) {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    _message.value = "未配置 API Key，无法重试判定，请到设置页填写"
+                    return@launch
+                }
+                val log = db.actionLogDao().getById(logId) ?: return@launch
+                if (log.judgeStatus != "pending") return@launch // 已判定的不重复加分
+                val snapshot = buildAttributeSnapshot()
+                val result = api.judge(log.rawText, snapshot)
+                result.onSuccess { outcome ->
+                    val route = outcome.parsed.route.lowercase()
+                    if (route == "thought" || route == "mixed") {
+                        saveThought(log.rawText)
+                    }
+                    val newLog = if (route != "thought") {
+                        val detail = engine.applyJudgment(outcome.parsed.judgments, outcome.parsed.hp)
+                        log.copy(
+                            judgmentsJson = outcome.rawJson,
+                            appliedDeltasJson = engine.serializeApplied(detail),
+                            comment = outcome.parsed.comment,
+                            judgeStatus = "done"
+                        )
+                    } else {
+                        log.copy(
+                            judgmentsJson = outcome.rawJson,
+                            appliedDeltasJson = "",
+                            comment = outcome.parsed.comment,
+                            judgeStatus = "done"
+                        )
+                    }
+                    db.actionLogDao().update(newLog)
+                    outcome.parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
+                    PanelWidget().updateAll(getApplication())
+                    _message.value = "重试判定成功"
+                }.onFailure { e ->
+                    _message.value = "重试仍失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /** 写一条 pending 日志（判定失败/未配置 key 时的防丢落点） */
+    private suspend fun insertPendingLog(text: String, comment: String) {
+        db.actionLogDao().insert(
+            ActionLogEntity(
+                createdAt = System.currentTimeMillis(),
+                rawText = text,
+                judgmentsJson = "",
+                appliedDeltasJson = "",
+                comment = comment,
+                appealed = 0,
+                judgeStatus = "pending"
+            )
+        )
+    }
+
+    /** 判定成功的统一落点：AI 分流（想法集）+ 引擎本地算分 + 写日志 + Widget 刷新 */
+    private suspend fun applyJudgeOutcome(text: String, outcome: DeepSeekClient.JudgmentOutcome) {
+        val parsed = outcome.parsed
+        val route = parsed.route.lowercase()
+        // 想法部分：thought / mixed 都写想法集（不写属性分）
+        if (route == "thought" || route == "mixed") {
+            saveThought(text)
+        }
+        // 行动部分：action / mixed 都走判定流程
+        if (route != "thought") {
+            // 引擎本地算分（绝不直接接受 AI 给的数值）
+            val detail = engine.applyJudgment(parsed.judgments, parsed.hp)
+            db.actionLogDao().insert(
+                ActionLogEntity(
+                    createdAt = System.currentTimeMillis(),
+                    rawText = text,
+                    judgmentsJson = outcome.rawJson,
+                    appliedDeltasJson = engine.serializeApplied(detail),
+                    comment = parsed.comment,
+                    appealed = 0,
+                    judgeStatus = "done"
+                )
+            )
+        }
+        // AI 建议新技能 → 弹窗待用户确认
+        parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
+        // 判定应用后刷新 Widget
+        PanelWidget().updateAll(getApplication())
     }
 
     /** 写一条想法（可选定位：已授权则取大概地名，失败静默留空） */
@@ -224,7 +335,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val log = db.actionLogDao().getById(logId) ?: return@launch
                 val appealContext = "原判定 JSON：\n${log.judgmentsJson}\n\n用户申诉理由：\n$reason"
                 val result = api.judge(
-                    apiKey = key,
                     rawText = log.rawText,
                     attributeSnapshot = buildAttributeSnapshot(),
                     appealContext = appealContext
@@ -303,7 +413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val summary = buildReportSummary()
-                val result = api.generateReport(key, summary)
+                val result = api.generateReport(summary)
                 result.onSuccess { content ->
                     db.dailyReportDao().upsert(
                         DailyReportEntity(
@@ -345,7 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 编号列表供 AI 聚类与回填标签
                 val indexed = weekThoughts.mapIndexed { i, t -> "[$i] ${t.text}" }
                     .joinToString("\n")
-                val result = api.generateWeeklyReport(key, indexed)
+                val result = api.generateWeeklyReport(indexed)
                 result.onSuccess { resp ->
                     // 回填每条想法的临时标签
                     resp.labels.forEach { label ->
@@ -436,7 +546,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _message.value = "未配置 API Key，无法解析档案"
                     return@launch
                 }
-                val result = api.parseInitProfile(key, profileText)
+                val result = api.parseInitProfile(profileText)
                 result.onSuccess { resp ->
                     if (resp.values.isEmpty()) {
                         _message.value = "未能从档案中解析出有效属性，请补充更多描述"
@@ -478,6 +588,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settings.setApiKey(key)
             _message.value = "API Key 已保存"
+        }
+    }
+
+    /** 保存 API 模型名（v0.2.1 修1，设置页可改） */
+    fun saveApiModel(model: String) {
+        viewModelScope.launch {
+            settings.setApiModel(model)
+            _message.value = "模型已保存"
+        }
+    }
+
+    /** 保存 API Base URL（v0.2.1 修1，设置页"高级"折叠中可改） */
+    fun saveApiBaseUrl(url: String) {
+        viewModelScope.launch {
+            settings.setApiBaseUrl(url)
+            _message.value = "Base URL 已保存"
+        }
+    }
+
+    /**
+     * 测试连接（v0.2.1 修2）：最小请求，模型用配置值；
+     * 模型问题会先走 400 自动容错（成功则自动持久化新模型名）再报结果。
+     */
+    fun testConnection() {
+        if (_connTest.value?.running == true) return
+        viewModelScope.launch {
+            val key = settings.apiKey.first()
+            if (key.isBlank()) {
+                _connTest.value = ConnTestState(
+                    success = false,
+                    message = "请先填写并保存 API Key",
+                    detail = ""
+                )
+                return@launch
+            }
+            _connTest.value = ConnTestState(running = true)
+            val result = api.testConnection()
+            result.onSuccess { model ->
+                _connTest.value = ConnTestState(
+                    success = true,
+                    message = "连接正常，模型 $model 可用",
+                    detail = ""
+                )
+            }.onFailure { e ->
+                _connTest.value = ConnTestState(
+                    success = false,
+                    message = e.message ?: "网络错误",
+                    detail = (e as? ApiException)?.rawDetail ?: (e.message ?: "")
+                )
+            }
+        }
+    }
+
+    // ---------- 新手引导（v0.2.1 修5） ----------
+
+    /** 标记新手引导完成（任何一步"完成/跳过"都调用） */
+    fun completeOnboarding() {
+        viewModelScope.launch { settings.setOnboardingDone(true) }
+    }
+
+    /** 设置页"重新查看新手指引"：重置标记，主界面重新弹出向导 */
+    fun reopenOnboarding() {
+        viewModelScope.launch { settings.setOnboardingDone(false) }
+    }
+
+    /**
+     * 新手引导第三步"说第一句话试试"：直接提交一次判定并回调结果。
+     * 失败同样走录入防丢（写 pending 日志），错误按人话映射。
+     */
+    fun tryFirstEntry(rawText: String, onResult: (Boolean, String) -> Unit) {
+        val text = rawText.trim()
+        if (text.isEmpty() || _busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val key = settings.apiKey.first()
+                if (key.isBlank()) {
+                    onResult(false, "未配置 API Key，请回第一步填写并保存")
+                    return@launch
+                }
+                val snapshot = buildAttributeSnapshot()
+                val result = api.judge(text, snapshot)
+                result.onSuccess { outcome ->
+                    applyJudgeOutcome(text, outcome)
+                    val route = outcome.parsed.route.lowercase()
+                    val summary = when (route) {
+                        "thought" -> "已记入想法集"
+                        "mixed" -> "已判定行动，并记入想法集"
+                        else -> "判定成功"
+                    }
+                    val comment = outcome.parsed.comment
+                    onResult(true, if (comment.isBlank()) summary else "$summary：$comment")
+                }.onFailure { e ->
+                    insertPendingLog(text, "判定失败：${e.message ?: "网络错误"}")
+                    onResult(false, "${e.message ?: "网络错误"}（内容已保存，可稍后在录入页重试）")
+                }
+            } finally {
+                _busy.value = false
+            }
         }
     }
 

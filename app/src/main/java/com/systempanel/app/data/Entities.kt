@@ -29,7 +29,11 @@ data class HpEntity(
     val updatedAt: Long
 )
 
-/** 行动日志实体：记录一次录入及 AI 判定、引擎应用结果 */
+/**
+ * 行动日志实体：记录一次录入及 AI 判定、引擎应用结果。
+ * v0.2.1 修3：新增 judgeStatus —— done 已判定 / pending 判定失败待重试（录入防丢，
+ * 今日日志里显示"判定失败 · 点按重试"）。旧行默认 done。
+ */
 @Entity(tableName = "action_logs")
 data class ActionLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -38,7 +42,8 @@ data class ActionLogEntity(
     val judgmentsJson: String,     // AI 返回的原始 JSON
     val appliedDeltasJson: String, // 引擎最终应用的变动明细
     val comment: String,           // AI 旁白
-    val appealed: Int              // 0/1：是否经过申诉终审
+    val appealed: Int,             // 0/1：是否经过申诉终审
+    val judgeStatus: String = "done" // done/pending（v0.2.1 新增）
 )
 
 /** 每日简报实体：主键为日期 yyyy-MM-dd */

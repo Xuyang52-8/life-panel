@@ -29,6 +29,7 @@ import com.systempanel.app.ui.AttributeDetailScreen
 import com.systempanel.app.ui.InitImportScreen
 import com.systempanel.app.ui.InputScreen
 import com.systempanel.app.ui.MainViewModel
+import com.systempanel.app.ui.OnboardingDialog
 import com.systempanel.app.ui.PanelScreen
 import com.systempanel.app.ui.PermissionCenterScreen
 import com.systempanel.app.ui.ReportScreen
@@ -109,6 +110,8 @@ private fun MainScaffold(viewModel: MainViewModel, tabRequest: MutableStateFlow<
     val requested by tabRequest.collectAsState()
     val message by viewModel.message.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    // v0.2.1 修5：首启一次的新手引导（任何一步完成/跳过后不再弹出）
+    val onboardingDone by viewModel.onboardingDone.collectAsState()
 
     // 响应 Widget 跳转请求
     LaunchedEffect(requested) {
@@ -186,6 +189,10 @@ private fun MainScaffold(viewModel: MainViewModel, tabRequest: MutableStateFlow<
                         onOpenInitImport = { overlay = Overlay.InitImport }
                     )
                 }
+            }
+            // 新手引导三步向导（首启一次；设置页"重新查看新手指引"会重置标记再次弹出）
+            if (!onboardingDone) {
+                OnboardingDialog(viewModel)
             }
         }
     }

@@ -7,19 +7,55 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * DeepSeek API 客户端（契约见 SPEC §5 + SPEC_v0.2 §4/§6）：
- * POST https://api.deepseek.com/chat/completions，model=deepseek-chat，
- * 判定/导入/周报请求 response_format=json_object，temperature 0.3，超时 60s，失败重试 1 次。
+ * DeepSeek API 客户端（契约见 SPEC §5 + SPEC_v0.2 §4/§6 + SPEC_v0.2.1 修1/修2）：
+ * POST {apiBaseUrl}/chat/completions，模型与地址全部来自 DataStore 配置
+ * （默认 deepseek-v4-flash / https://api.deepseek.com；不额外传 thinking 参数，
+ * v4-flash 默认非思考模式，行为等同旧 deepseek-chat）。
+ * 判定/导入/周报请求 response_format=json_object，temperature 0.3，超时 60s，网络类失败重试 1 次。
+ *
+ * v0.2.1 模型兼容层：
+ * - 收到 HTTP 400 且响应体含 "supported API model names are" 时，正则解析模型名列表，
+ *   取第一个自动重试一次；成功后通过 onModelAutoSwitch 回调把新模型名写回 DataStore 持久化。
+ * - 错误人话化（ApiException.humanMessage）：401/402/403/400/超时各有中文主文案，
+ *   原始错误保留在 rawDetail 供"查看详情"展开。
  */
-class DeepSeekClient {
+
+/** 一次请求所需的 API 配置（来自 DataStore，每次调用实时读取） */
+data class ApiConfig(
+    val apiKey: String,
+    val baseUrl: String,
+    val model: String
+)
+
+/** API 异常：kind 决定人话主文案，rawDetail 保留 HTTP 状态码与原始响应体供展开查看 */
+class ApiException(
+    val kind: Kind,
+    val rawDetail: String
+) : Exception(kind.humanMessage) {
+
+    /** 错误类别 → 人话主文案（SPEC_v0.2.1 修1） */
+    enum class Kind(val humanMessage: String) {
+        INVALID_KEY("API Key 无效，请到设置页检查"),
+        NO_BALANCE("账户余额不足或无权限，请到 DeepSeek 控制台查看"),
+        BAD_REQUEST("请求格式异常（详情可展开）"),
+        NETWORK("网络不通，请检查网络（API 无需梯子）"),
+        SERVER("DeepSeek 服务暂时异常，请稍后再试"),
+        UNKNOWN("请求失败（详情可展开）")
+    }
+}
+
+class DeepSeekClient(
+    /** 实时读取当前 API 配置（key/baseUrl/model） */
+    private val configProvider: suspend () -> ApiConfig,
+    /** 400 自动容错成功后回调：把自动切换的模型名持久化并提示用户 */
+    private val onModelAutoSwitch: suspend (newModel: String) -> Unit = {}
+) {
 
     companion object {
-        private const val ENDPOINT = "https://api.deepseek.com/chat/completions"
-        private const val MODEL = "deepseek-chat"
-
         /** 判定 system prompt（SPEC §5 + v0.2 §1/§4：target 枚举扩展 + route 分流 + suggestSkill） */
         private const val JUDGE_SYSTEM_PROMPT = """
 你是"人生系统"的判定核心，冷静、精确、不讨好用户。
@@ -84,6 +120,18 @@ target 枚举：body.strength, body.endurance, body.shape, mind.knowledge, mind.
  "labels": [{"i": 序号数字, "label": "分类名"}]}
 labels 必须覆盖输入的每一条，序号与输入一致。
 """
+
+        /** 从 400 响应体中解析官方给出的可用模型名列表（"supported API model names are: a, b, c"） */
+        fun parseSupportedModels(errorBody: String): List<String> {
+            val match = Regex(
+                """supported API model names are[:：]?\s*([A-Za-z0-9.,_\- ]+)""",
+                RegexOption.IGNORE_CASE
+            ).find(errorBody) ?: return emptyList()
+            return match.groupValues[1]
+                .split(',', '，')
+                .map { it.trim().trimEnd('.') }
+                .filter { it.isNotBlank() }
+        }
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -106,7 +154,6 @@ labels 必须覆盖输入的每一条，序号与输入一致。
      * @param appealContext 非空时表示申诉：传入"原判定JSON + 用户申诉理由"
      */
     suspend fun judge(
-        apiKey: String,
         rawText: String,
         attributeSnapshot: String,
         appealContext: String? = null
@@ -120,16 +167,17 @@ labels 必须覆盖输入的每一条，序号与输入一致。
             append("【录入内容】\n").append(rawText)
             append("\n\n【当前属性快照（基数参考）】\n").append(attributeSnapshot)
         }
-        val request = ChatRequest(
-            model = MODEL,
-            messages = listOf(
-                ChatMessage(role = "system", content = systemPrompt),
-                ChatMessage(role = "user", content = userContent)
-            ),
-            temperature = 0.3,
-            response_format = ResponseFormat(type = "json_object")
-        )
-        postWithRetry(apiKey, request).mapCatching { body ->
+        postWithModelFallback { model ->
+            ChatRequest(
+                model = model,
+                messages = listOf(
+                    ChatMessage(role = "system", content = systemPrompt),
+                    ChatMessage(role = "user", content = userContent)
+                ),
+                temperature = 0.3,
+                response_format = ResponseFormat(type = "json_object")
+            )
+        }.mapCatching { (body, _) ->
             val content = extractContent(body)
             JudgmentOutcome(
                 rawJson = content,
@@ -142,82 +190,161 @@ labels 必须覆盖输入的每一条，序号与输入一致。
      * 生成每日简报（不用 json_object，输出纯文本日报）
      * @param summary 当日日志 + 属性变动汇总 + 断档警告 + 今日碎碎念
      */
-    suspend fun generateReport(apiKey: String, summary: String): Result<String> =
+    suspend fun generateReport(summary: String): Result<String> =
         withContext(Dispatchers.IO) {
-            val request = ChatRequest(
-                model = MODEL,
-                messages = listOf(
-                    ChatMessage(role = "system", content = REPORT_SYSTEM_PROMPT),
-                    ChatMessage(role = "user", content = summary)
-                ),
-                temperature = 0.3,
-                response_format = null
-            )
-            postWithRetry(apiKey, request).mapCatching { extractContent(it) }
+            postWithModelFallback { model ->
+                ChatRequest(
+                    model = model,
+                    messages = listOf(
+                        ChatMessage(role = "system", content = REPORT_SYSTEM_PROMPT),
+                        ChatMessage(role = "user", content = summary)
+                    ),
+                    temperature = 0.3,
+                    response_format = null
+                )
+            }.mapCatching { (body, _) -> extractContent(body) }
         }
 
     /** 初始化导入：评估档案原文 → 各 target 初始值 + 证据（json_object，保守） */
-    suspend fun parseInitProfile(apiKey: String, profileText: String): Result<InitImportResponse> =
+    suspend fun parseInitProfile(profileText: String): Result<InitImportResponse> =
         withContext(Dispatchers.IO) {
-            val request = ChatRequest(
-                model = MODEL,
-                messages = listOf(
-                    ChatMessage(role = "system", content = INIT_IMPORT_PROMPT),
-                    ChatMessage(role = "user", content = profileText.take(4000)) // 超长截断
-                ),
-                temperature = 0.3,
-                response_format = ResponseFormat(type = "json_object")
-            )
-            postWithRetry(apiKey, request).mapCatching { body ->
+            postWithModelFallback { model ->
+                ChatRequest(
+                    model = model,
+                    messages = listOf(
+                        ChatMessage(role = "system", content = INIT_IMPORT_PROMPT),
+                        ChatMessage(role = "user", content = profileText.take(4000)) // 超长截断
+                    ),
+                    temperature = 0.3,
+                    response_format = ResponseFormat(type = "json_object")
+                )
+            }.mapCatching { (body, _) ->
                 json.decodeFromString(InitImportResponse.serializer(), extractContent(body))
             }
         }
 
     /** 想法周报：编号想法列表文本 → 周报正文 + 每条聚类标签（json_object） */
-    suspend fun generateWeeklyReport(apiKey: String, indexedThoughts: String): Result<WeeklyReportResponse> =
+    suspend fun generateWeeklyReport(indexedThoughts: String): Result<WeeklyReportResponse> =
         withContext(Dispatchers.IO) {
-            val request = ChatRequest(
-                model = MODEL,
-                messages = listOf(
-                    ChatMessage(role = "system", content = WEEKLY_REPORT_PROMPT),
-                    ChatMessage(role = "user", content = indexedThoughts)
-                ),
-                temperature = 0.3,
-                response_format = ResponseFormat(type = "json_object")
-            )
-            postWithRetry(apiKey, request).mapCatching { body ->
+            postWithModelFallback { model ->
+                ChatRequest(
+                    model = model,
+                    messages = listOf(
+                        ChatMessage(role = "system", content = WEEKLY_REPORT_PROMPT),
+                        ChatMessage(role = "user", content = indexedThoughts)
+                    ),
+                    temperature = 0.3,
+                    response_format = ResponseFormat(type = "json_object")
+                )
+            }.mapCatching { (body, _) ->
                 json.decodeFromString(WeeklyReportResponse.serializer(), extractContent(body))
             }
         }
 
-    /** POST 请求，失败重试 1 次 */
-    private fun postWithRetry(apiKey: String, chatRequest: ChatRequest): Result<String> {
+    /**
+     * 测试连接（SPEC_v0.2.1 修2）：最小请求（max_tokens=10，不开 json_object）。
+     * 成功返回实际可用的模型名（若走了 400 自动容错则为切换后的模型）；失败按人话映射抛 ApiException。
+     */
+    suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
+        postWithModelFallback { model ->
+            ChatRequest(
+                model = model,
+                messages = listOf(ChatMessage(role = "user", content = "回复：连接正常")),
+                temperature = 0.3,
+                response_format = null,
+                max_tokens = 10
+            )
+        }.mapCatching { (body, usedConfig) ->
+            extractContent(body) // 确认响应结构完整
+            usedConfig.model
+        }
+    }
+
+    /**
+     * 带 400 模型容错的请求执行：
+     * 先用配置模型请求；若 HTTP 400 且响应体含 "supported API model names are"，
+     * 解析模型列表取第一个自动重试一次，成功后回调持久化新模型名。
+     * @return 响应体 + 实际生效的配置（模型可能已被自动切换）
+     */
+    private suspend fun postWithModelFallback(
+        requestFor: (model: String) -> ChatRequest
+    ): Result<Pair<String, ApiConfig>> {
+        val config = configProvider()
+        val first = postWithRetry(config, requestFor(config.model))
+        if (first.isSuccess) {
+            return Result.success(first.getOrThrow() to config)
+        }
+        val error = first.exceptionOrNull() ?: return first.map { it to config }
+        // 仅"400 + 官方模型名提示"走自动容错
+        if (error is ApiException && error.kind == ApiException.Kind.BAD_REQUEST &&
+            error.rawDetail.contains("supported API model names are", ignoreCase = true)
+        ) {
+            val candidates = parseSupportedModels(error.rawDetail)
+            val newModel = candidates.firstOrNull { it != config.model } ?: candidates.firstOrNull()
+            if (newModel != null) {
+                val retryConfig = config.copy(model = newModel)
+                val second = postWithRetry(retryConfig, requestFor(newModel))
+                if (second.isSuccess) {
+                    onModelAutoSwitch(newModel) // 持久化 + UI 提示"模型已自动切换为 XXX"
+                    return Result.success(second.getOrThrow() to retryConfig)
+                }
+                return Result.failure(
+                    second.exceptionOrNull() ?: ApiException(ApiException.Kind.UNKNOWN, "自动切换模型后重试失败")
+                )
+            }
+        }
+        return Result.failure(error)
+    }
+
+    /** POST 请求：仅网络类/服务端类失败重试 1 次（4xx 客户端错误重试无意义） */
+    private fun postWithRetry(config: ApiConfig, chatRequest: ChatRequest): Result<String> {
         var lastError: Throwable? = null
         repeat(2) { attempt ->
-            try {
-                return executePost(apiKey, chatRequest)
-            } catch (e: Throwable) {
-                lastError = e // 第 1 次失败进入重试
-            }
+            val result = executePost(config, chatRequest)
+            if (result.isSuccess) return result
+            val e = result.exceptionOrNull() ?: IllegalStateException("请求失败")
+            lastError = e
+            // 只有网络超时/IOException 或服务端 5xx 才重试一次
+            val retryable = e is ApiException &&
+                (e.kind == ApiException.Kind.NETWORK || e.kind == ApiException.Kind.SERVER)
+            if (!retryable) return Result.failure(e)
         }
         return Result.failure(lastError ?: IllegalStateException("请求失败"))
     }
 
-    /** 单次 POST 执行 */
-    private fun executePost(apiKey: String, chatRequest: ChatRequest): Result<String> {
+    /** 单次 POST 执行（异常统一映射为 ApiException 人话类别） */
+    private fun executePost(config: ApiConfig, chatRequest: ChatRequest): Result<String> {
         val bodyJson = json.encodeToString(ChatRequest.serializer(), chatRequest)
+        val endpoint = config.baseUrl.trimEnd('/') + "/chat/completions"
         val request = Request.Builder()
-            .url(ENDPOINT)
-            .header("Authorization", "Bearer $apiKey")
+            .url(endpoint)
+            .header("Authorization", "Bearer ${config.apiKey}")
             .header("Content-Type", "application/json")
             .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw IllegalStateException("DeepSeek API 错误 ${response.code}: ${body.take(200)}")
+        return try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    // 按 HTTP 状态码做人话映射（SPEC_v0.2.1 修1），原始响应体保留供"查看详情"
+                    val kind = when (response.code) {
+                        401 -> ApiException.Kind.INVALID_KEY
+                        402, 403 -> ApiException.Kind.NO_BALANCE
+                        400 -> ApiException.Kind.BAD_REQUEST
+                        in 500..599 -> ApiException.Kind.SERVER
+                        else -> ApiException.Kind.UNKNOWN
+                    }
+                    return Result.failure(
+                        ApiException(kind, "HTTP ${response.code}: ${body.take(500)}")
+                    )
+                }
+                Result.success(body)
             }
-            return Result.success(body)
+        } catch (e: IOException) {
+            // 超时/断网/DNS 失败等
+            Result.failure(ApiException(ApiException.Kind.NETWORK, "${e.javaClass.simpleName}: ${e.message}"))
+        } catch (e: Exception) {
+            Result.failure(ApiException(ApiException.Kind.UNKNOWN, "${e.javaClass.simpleName}: ${e.message}"))
         }
     }
 

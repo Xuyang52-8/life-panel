@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,8 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,10 +52,17 @@ import com.systempanel.app.ui.theme.PanelTextMain
 import com.systempanel.app.ui.theme.PanelTextSub
 import com.systempanel.app.ui.theme.PanelUp
 
+/** 小米「受限设置」引导文案（v0.2.1 修4：三项敏感权限卡片底部固定提示块共用） */
+private const val RESTRICTED_SETTINGS_HINT =
+    "开关灰色/提示'由受限设置控制'？这是小米对非商店安装 App 的限制：" +
+        "设置→应用设置→应用管理→人生系统面板→右上角⋮→允许受限设置，然后再回来打开开关。"
+
 /**
- * 权限中心（SPEC_v0.2 §10 新手上路·权限引导页）：
+ * 权限中心（SPEC_v0.2 §10 新手上路·权限引导页 + SPEC_v0.2.1 修4）：
  * 每项：名称 + 一句人话说明 + 状态检测（绿勾已开/黄色未开）+ 点击按钮跳对应系统页。
- * 从系统设置返回后自动刷新状态。
+ * 使用情况访问/健康数据/无障碍三项底部带「受限设置」图文指引与「打开应用详情页」按钮；
+ * Health Connect 不可用（部分国产 ROM 无此组件）时灰色降级，不再显示死按钮。
+ * 从系统设置返回后自动刷新状态（onResume）。
  */
 @Composable
 fun PermissionCenterScreen() {
@@ -127,12 +137,22 @@ fun PermissionCenterScreen() {
             title = "使用情况访问",
             desc = "用于统计短视频/熬夜时长并自动扣分，只读不写。",
             granted = usageGranted,
-            buttonText = "去授权"
+            buttonText = "去授权",
+            restrictedHint = true // v0.2.1 修4：受限设置指引
         ) {
             context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
 
         // ---- 健康数据（Health Connect） ----
+        // v0.2.1 修4：先检测 SDK 状态，不可用（部分国产 ROM 无 Health Connect）则灰色降级
+        val healthSdkAvailable by produceState(initialValue = true, refreshTick) {
+            value = try {
+                androidx.health.connect.client.HealthConnectClient.getSdkStatus(context) ==
+                    androidx.health.connect.client.HealthConnectClient.SDK_AVAILABLE
+            } catch (e: Exception) {
+                false
+            }
+        }
         val healthGranted by produceState(initialValue = false, refreshTick) {
             value = try {
                 AutoSync.healthAvailable(context)
@@ -145,17 +165,29 @@ fun PermissionCenterScreen() {
             androidx.health.connect.client.PermissionController.createRequestPermissionResultContract()
         }
         val healthLauncher = rememberLauncherForActivityResult(healthContract) { }
-        PermissionItem(
-            title = "健康数据",
-            desc = "读取睡眠/运动/步数（系统 Health Connect），每日自动同步。",
-            granted = healthGranted,
-            buttonText = "去授权"
-        ) {
-            try {
-                healthLauncher.launch(AutoSync.HEALTH_PERMISSIONS)
-            } catch (e: Exception) {
-                // 设备无 Health Connect（低于 Android 14 且未安装）时静默
+        if (healthSdkAvailable) {
+            PermissionItem(
+                title = "健康数据",
+                desc = "读取睡眠/运动/步数（系统 Health Connect），每日自动同步。",
+                granted = healthGranted,
+                buttonText = "去授权",
+                restrictedHint = true // v0.2.1 修4：受限设置指引
+            ) {
+                try {
+                    healthLauncher.launch(AutoSync.HEALTH_PERMISSIONS)
+                } catch (e: Exception) {
+                    // Health Connect 弹窗异常时静默
+                }
             }
+        } else {
+            // 降级态：灰色禁用，显示可跳过文案，不再有死按钮
+            PermissionItem(
+                title = "健康数据",
+                desc = "当前系统不支持健康数据同步（部分国产 ROM 无此组件），可跳过。",
+                granted = null,
+                buttonText = "不可用",
+                enabled = false
+            ) { }
         }
 
         // ---- 无障碍（下一版本开放，灰色占位） ----
@@ -163,7 +195,8 @@ fun PermissionCenterScreen() {
             title = "无障碍",
             desc = "自动记账(下一版本开放)，现在不用开。",
             granted = null, // 灰色占位，不做状态检测
-            buttonText = "查看设置"
+            buttonText = "查看设置",
+            restrictedHint = true // v0.2.1 修4：受限设置指引
         ) {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -206,55 +239,92 @@ fun PermissionCenterScreen() {
     }
 }
 
-/** 单项权限行：名称 + 人话说明 + 状态（绿勾已开/黄色未开/灰占位）+ 跳转按钮 */
+/**
+ * 单项权限行：名称 + 人话说明 + 状态（绿勾已开/黄色未开/灰占位）+ 跳转按钮。
+ * @param restrictedHint v0.2.1 修4：卡片底部加可展开的「受限设置」图文指引 + 「打开应用详情页」按钮
+ * @param enabled false 时按钮灰显禁用（如 Health Connect 不可用降级态）
+ */
 @Composable
 private fun PermissionItem(
     title: String,
     desc: String,
     granted: Boolean?, // null = 无法检测/灰色占位
     buttonText: String,
+    restrictedHint: Boolean = false,
+    enabled: Boolean = true,
     onJump: () -> Unit
 ) {
+    val context = LocalContext.current
+    var hintOpen by remember { mutableStateOf(false) } // 受限设置指引展开态
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 状态指示：绿勾已开 / 黄色未开 / 灰横线占位
-            Text(
-                text = when (granted) {
-                    true -> "✓"
-                    false -> "!"
-                    null -> "—"
-                },
-                color = when (granted) {
-                    true -> PanelUp
-                    false -> PanelDown
-                    null -> PanelTextSub
-                },
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(end = 10.dp)
-            )
-            Column(Modifier.weight(1f)) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 状态指示：绿勾已开 / 黄色未开 / 灰横线占位
                 Text(
-                    text = title,
-                    color = if (granted == null) PanelTextSub else PanelTextMain,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    text = when (granted) {
+                        true -> "✓"
+                        false -> "!"
+                        null -> "—"
+                    },
+                    color = when (granted) {
+                        true -> PanelUp
+                        false -> PanelDown
+                        null -> PanelTextSub
+                    },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(end = 10.dp)
                 )
-                Text(
-                    text = desc,
-                    color = PanelTextSub,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = if (granted == null || !enabled) PanelTextSub else PanelTextMain,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = desc,
+                        color = PanelTextSub,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                OutlinedButton(onClick = onJump, enabled = enabled) {
+                    Text(
+                        buttonText,
+                        color = if (enabled) PanelAccent else PanelTextSub,
+                        fontSize = 12.sp
+                    )
+                }
             }
-            OutlinedButton(onClick = onJump) {
-                Text(buttonText, color = PanelAccent, fontSize = 12.sp)
+            // v0.2.1 修4：受限设置图文指引（折叠可展开）+ 打开应用详情页
+            if (restrictedHint) {
+                Text(
+                    text = if (hintOpen) "开关打不开？看受限设置指引 ▲" else "开关打不开？看受限设置指引 ▼",
+                    color = PanelAccent,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clickable { hintOpen = !hintOpen }
+                        .padding(vertical = 6.dp)
+                )
+                if (hintOpen) {
+                    Text(
+                        text = RESTRICTED_SETTINGS_HINT,
+                        color = PanelTextSub,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                    OutlinedButton(
+                        onClick = { openAppDetails(context) },
+                        modifier = Modifier.padding(top = 6.dp)
+                    ) {
+                        Text("打开应用详情页", color = PanelAccent, fontSize = 12.sp)
+                    }
+                }
             }
         }
     }

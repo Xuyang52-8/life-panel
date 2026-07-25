@@ -93,7 +93,8 @@ data class ChatRequest(
     val model: String,
     val messages: List<ChatMessage>,
     val temperature: Double = 0.3,
-    val response_format: ResponseFormat? = null
+    val response_format: ResponseFormat? = null,
+    val max_tokens: Int? = null // v0.2.1：测试连接用最小请求（10），其余请求不限
 )
 
 @Serializable

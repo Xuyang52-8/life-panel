@@ -31,13 +31,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.systempanel.app.data.SettingsStore
 import com.systempanel.app.ui.theme.PanelAccent
+import com.systempanel.app.ui.theme.PanelDown
 import com.systempanel.app.ui.theme.PanelTextMain
 import com.systempanel.app.ui.theme.PanelTextSub
+import com.systempanel.app.ui.theme.PanelUp
 
 /**
- * 设置页（v0.2）：
- * 顶部「权限中心」入口 + DeepSeek API Key + 主题三选一（§7）+
- * 「导入个人评估档案」入口（§6）+ 关于（版本 0.2.0）。
+ * 设置页（v0.2.1）：
+ * 顶部「权限中心」入口 + DeepSeek API Key（含「测试连接」按钮，修2）+
+ * 模型名输入 + 「高级」折叠的 Base URL（修1）+ 主题三选一（§7）+
+ * 「导入个人评估档案」入口（§6）+「重新查看新手指引」（修5）+ 关于（版本 0.2.1）。
  */
 @Composable
 fun SettingsScreen(
@@ -46,8 +49,15 @@ fun SettingsScreen(
     onOpenInitImport: () -> Unit    // 初始化导入（§6）
 ) {
     val savedKey by viewModel.apiKey.collectAsState()
+    val savedModel by viewModel.apiModel.collectAsState()
+    val savedBaseUrl by viewModel.apiBaseUrl.collectAsState()
     val themeKey by viewModel.themeKey.collectAsState()
+    val connTest by viewModel.connTest.collectAsState()
     var keyInput by remember { mutableStateOf("") }
+    var modelInput by remember { mutableStateOf("") }
+    var baseUrlInput by remember { mutableStateOf("") }
+    var advancedOpen by remember { mutableStateOf(false) } // 「高级」折叠
+    var detailOpen by remember { mutableStateOf(false) }   // 测试失败"查看详情"折叠
 
     Column(
         modifier = Modifier
@@ -63,7 +73,7 @@ fun SettingsScreen(
             onClick = onOpenPermissions
         )
 
-        // DeepSeek API Key
+        // DeepSeek API Key + 测试连接（v0.2.1 修2）
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp)) {
                 Text(
@@ -89,13 +99,107 @@ fun SettingsScreen(
                     singleLine = true
                 )
                 Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        viewModel.saveApiKey(keyInput)
-                        keyInput = ""
-                    },
-                    enabled = keyInput.isNotBlank()
-                ) { Text("保存") }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            viewModel.saveApiKey(keyInput)
+                            keyInput = ""
+                        },
+                        enabled = keyInput.isNotBlank()
+                    ) { Text("保存") }
+                    // 测试连接（修2：最小请求，模型问题会先自动容错再报结果）
+                    Button(
+                        onClick = {
+                            detailOpen = false
+                            viewModel.testConnection()
+                        },
+                        enabled = savedKey.isNotBlank() && connTest?.running != true
+                    ) { Text(if (connTest?.running == true) "测试中…" else "测试连接") }
+                }
+                // 测试结果：成功绿勾 / 失败人话主文案 + 可展开"查看详情"
+                connTest?.takeIf { !it.running }?.let { result ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = (if (result.success) "✓ " else "✗ ") + result.message,
+                        color = if (result.success) PanelUp else PanelDown,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    if (!result.success && result.detail.isNotBlank()) {
+                        Text(
+                            text = if (detailOpen) "收起详情 ▲" else "查看详情 ▼",
+                            color = PanelAccent,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clickable { detailOpen = !detailOpen }
+                                .padding(vertical = 4.dp)
+                        )
+                        if (detailOpen) {
+                            Text(
+                                text = result.detail,
+                                color = PanelTextSub,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                // 模型名（v0.2.1 修1：默认 deepseek-v4-flash，400 容错会自动改写）
+                OutlinedTextField(
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("模型（当前：$savedModel）") },
+                    placeholder = { Text(SettingsStore.DEFAULT_API_MODEL) },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            viewModel.saveApiModel(modelInput)
+                            modelInput = ""
+                        },
+                        enabled = modelInput.isNotBlank()
+                    ) { Text("保存模型") }
+                    Text(
+                        text = "留空则沿用当前；一般无需修改",
+                        color = PanelTextSub,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                // 「高级」折叠：Base URL（修1）
+                Text(
+                    text = if (advancedOpen) "高级 ▲" else "高级 ▼",
+                    color = PanelAccent,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clickable { advancedOpen = !advancedOpen }
+                        .padding(vertical = 4.dp)
+                )
+                if (advancedOpen) {
+                    OutlinedTextField(
+                        value = baseUrlInput,
+                        onValueChange = { baseUrlInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Base URL（当前：$savedBaseUrl）") },
+                        placeholder = { Text(SettingsStore.DEFAULT_API_BASE_URL) },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = {
+                            viewModel.saveApiBaseUrl(baseUrlInput)
+                            baseUrlInput = ""
+                        },
+                        enabled = baseUrlInput.isNotBlank()
+                    ) { Text("保存 Base URL") }
+                }
             }
         }
 
@@ -137,6 +241,13 @@ fun SettingsScreen(
             onClick = onOpenInitImport
         )
 
+        // 重新查看新手指引（v0.2.1 修5）
+        EntryCard(
+            title = "重新查看新手指引",
+            desc = "三步向导：填 API Key、开权限、说第一句话。",
+            onClick = { viewModel.reopenOnboarding() }
+        )
+
         // 关于
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp)) {
@@ -148,7 +259,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text("人生系统面板", color = PanelTextMain, fontSize = 14.sp)
-                Text("版本号 0.2.0", color = PanelTextSub, fontSize = 12.sp)
+                Text("版本号 0.2.1", color = PanelTextSub, fontSize = 12.sp)
             }
         }
 

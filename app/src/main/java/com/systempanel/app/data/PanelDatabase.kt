@@ -6,9 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 /**
- * 主数据库：panel.db，version 2。
+ * 主数据库：panel.db，version 3。
  * v0.2 破坏性迁移（SPEC_v0.2 §0）：v0.1 初始值无依据已被用户否定，允许清空，
  * 直接 fallbackToDestructiveMigration()。
+ * v0.2.1（v2 → v3）：ActionLog 新增 judgeStatus 字段（录入防丢），继续破坏性迁移。
  */
 @Database(
     entities = [
@@ -22,7 +23,7 @@ import androidx.room.RoomDatabase
         WealthAccountEntity::class,
         WealthLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PanelDatabase : RoomDatabase() {

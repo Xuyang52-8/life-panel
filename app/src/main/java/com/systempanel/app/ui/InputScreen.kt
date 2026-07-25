@@ -9,6 +9,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -211,7 +212,12 @@ fun InputScreen(viewModel: MainViewModel) {
         )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(logs, key = { it.id }) { log ->
-                LogCard(log = log, attrNames = attrNames, onAppeal = { appealTarget = log })
+                LogCard(
+                    log = log,
+                    attrNames = attrNames,
+                    onAppeal = { appealTarget = log },
+                    onRetry = { viewModel.retryJudge(log.id) } // v0.2.1 修3：pending 点按重试
+                )
             }
         }
     }
@@ -276,13 +282,22 @@ fun InputScreen(viewModel: MainViewModel) {
     }
 }
 
-/** 单条日志卡片：原文、各 target 变动、旁白、申诉按钮 */
+/** 单条日志卡片：原文、各 target 变动、旁白、申诉按钮；pending（判定失败）整卡可点按重试 */
 @Composable
-private fun LogCard(log: ActionLogEntity, attrNames: Map<String, String>, onAppeal: () -> Unit) {
+private fun LogCard(
+    log: ActionLogEntity,
+    attrNames: Map<String, String>,
+    onAppeal: () -> Unit,
+    onRetry: () -> Unit
+) {
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.US) }
+    val pending = log.judgeStatus == "pending" // v0.2.1 修3：判定失败待重试
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            // pending 日志整卡可点按重试判定
+            .then(if (pending) Modifier.clickable(onClick = onRetry) else Modifier),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -293,13 +308,17 @@ private fun LogCard(log: ActionLogEntity, attrNames: Map<String, String>, onAppe
                     fontSize = 12.sp
                 )
                 Spacer(Modifier.weight(1f))
+                // 判定失败标记（点击本条即可重试）
+                if (pending) {
+                    Text("判定失败 · 点按重试", color = PanelDown, fontSize = 11.sp)
+                }
                 // 已申诉标记
                 if (log.appealed == 1) {
                     Text("已终审", color = PanelAccent, fontSize = 11.sp)
                     Spacer(Modifier.weight(0.05f))
                 }
-                // 草稿（未判定）不显示申诉按钮
-                if (log.judgmentsJson.isNotBlank()) {
+                // 草稿/失败（未判定）不显示申诉按钮
+                if (log.judgmentsJson.isNotBlank() && !pending) {
                     TextButton(onClick = onAppeal) {
                         Text("申诉", color = PanelAccent, fontSize = 12.sp)
                     }
