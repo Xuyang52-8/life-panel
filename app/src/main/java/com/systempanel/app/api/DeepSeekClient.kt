@@ -67,13 +67,19 @@ class DeepSeekClient(
   ],
   "hp": {"sleepHours": 数字或null, "stayedUpLate": true/false, "exercised": true/false, "sick": true/false, "extraDelta": -10~+3 的数字, "reason": "一句话"},
   "suggestSkill": {"name": "技能名", "reason": "一句话"} 或 null,
+  "focus": {"action": "add 或 complete 或 none", "text": "事项文本"},
   "comment": "一句系统旁白，冷静注视感，不尬"
 }
 route 分流规则：
 - action：内容主要是已经发生的行为/行动 → 正常判定属性，不写想法。
 - thought：内容主要是想法、碎碎念、情绪、幻想、计划、灵感（没有实际行动）→ judgments 为空、hp 为 null，不写任何属性。
 - mixed：既有实际行动又有想法感慨 → 只判行动部分（想法部分由系统另行保存）。
-target 枚举：body.strength, body.endurance, body.shape, mind.knowledge, mind.thinking, mind.learning, skill.python, skill.cad, exp.project, exp.social, exp.pitfall, spirit.discipline, spirit.mood, charm.expression, charm.image, charm.social，以及用户自定义技能（见快照中的 skill.custom* 条目）。
+target 枚举：body.strength, body.endurance, body.shape, mind.knowledge, mind.thinking, mind.learning, skill.python, skill.cad, exp.project, exp.social, exp.pitfall, spirit.discipline, spirit.mood, charm.expression, charm.image, charm.social, charm.sexual，以及用户自定义技能（见快照中的 skill.custom* 条目）。
+charm.sexual（性能力）说明：该项与体质强相关——锻炼、作息、睡眠、健康状态等判定可联动该项（如规律锻炼/良好睡眠可小幅加分，长期熬夜/生病可扣分）。
+focus 当前事项识别规则（只做识别，不主动派任务）：
+- 用户明确说"我开始做某事"（如"我开始备考Python"）→ {"action": "add", "text": "备考Python"}。
+- 用户明确说某件进行中的事完成了（如"我考完二级了"）→ 从【当前事项列表】中匹配最相近的一项，{"action": "complete", "text": "匹配到的列表原文"}。
+- 其余情况一律 {"action": "none", "text": ""}。
 规则：
 1. 只判与行为明确相关的 target，不确定的行为宁可不判，不要乱加分。
 2. 普通日常小事（吃饭、走路、闲聊）quality 应很低（0.05~0.15）。
@@ -103,8 +109,18 @@ target 枚举：body.strength, body.endurance, body.shape, mind.knowledge, mind.
 没有证据支持的项给低值），每条附一句来自档案的证据。
 输出严格 JSON，不要输出任何其他文字：
 {"values": [{"target": "枚举之一", "value": 0~100, "evidence": "一句证据"}]}
-target 枚举：body.strength, body.endurance, body.shape, mind.knowledge, mind.thinking, mind.learning, skill.python, skill.cad, exp.project, exp.social, exp.pitfall, spirit.discipline, spirit.mood, charm.expression, charm.image, charm.social。
+target 枚举：body.strength, body.endurance, body.shape, mind.knowledge, mind.thinking, mind.learning, skill.python, skill.cad, exp.project, exp.social, exp.pitfall, spirit.discipline, spirit.mood, charm.expression, charm.image, charm.social, charm.sexual。
 只输出档案中有依据的 target，没有依据的不要输出。
+"""
+
+        /** 稀缺性评估 system prompt（v0.3 §1.3：非 json_object，两行纯文本：分数 + 一句评语） */
+        private const val SCARCITY_PROMPT = """
+你是"人生系统"的稀缺性评估员。用户会给出其技能组与经验组全项数值、近30天变动摘要与最近想法关键词。
+请从"组合稀缺度"视角评估此人在人群中的稀缺性：单项常见不算稀缺，独特的技能×经验组合才算。
+冷静、克制、不吹捧，宁低勿高。
+输出恰好两行纯文本，不要输出任何其他内容：
+第一行：0-100 的稀缺性分数（保留 4 位小数，如 42.7315）
+第二行：一句评语（30 字以内，指出组合亮点或平庸之处）
 """
 
         /** 想法周报 system prompt（v0.2 §4：聚类 + 总结 + 幻想:计划:行动 比例点评，json_object） */
@@ -156,7 +172,8 @@ labels 必须覆盖输入的每一条，序号与输入一致。
     suspend fun judge(
         rawText: String,
         attributeSnapshot: String,
-        appealContext: String? = null
+        appealContext: String? = null,
+        activeFocusItems: List<String> = emptyList() // v0.3 §4：当前事项列表（complete 匹配用）
     ): Result<JudgmentOutcome> = withContext(Dispatchers.IO) {
         val systemPrompt = if (appealContext == null) JUDGE_SYSTEM_PROMPT
         else JUDGE_SYSTEM_PROMPT + APPEAL_SUFFIX
@@ -166,6 +183,13 @@ labels 必须覆盖输入的每一条，序号与输入一致。
             }
             append("【录入内容】\n").append(rawText)
             append("\n\n【当前属性快照（基数参考）】\n").append(attributeSnapshot)
+            // v0.3 §4：附上进行中事项，供 focus.complete 匹配原文
+            append("\n\n【当前事项列表】\n")
+            if (activeFocusItems.isEmpty()) {
+                append("（空）")
+            } else {
+                activeFocusItems.forEach { append("- ").append(it).append("\n") }
+            }
         }
         postWithModelFallback { model ->
             ChatRequest(
@@ -220,6 +244,44 @@ labels 必须覆盖输入的每一条，序号与输入一致。
                 )
             }.mapCatching { (body, _) ->
                 json.decodeFromString(InitImportResponse.serializer(), extractContent(body))
+            }
+        }
+
+    /** 稀缺性评估结果：分数(0-100，4位小数) + 一句评语 */
+    data class ScarcityOutcome(
+        val score: Double,
+        val comment: String
+    )
+
+    /**
+     * 稀缺性月度评估（v0.3 §1.3，非 json_object）：
+     * 输入技能/经验全项 + 近30天变动摘要 + 最近想法关键词；输出两行纯文本（分数 + 评语）并解析。
+     */
+    suspend fun evaluateScarcity(summary: String): Result<ScarcityOutcome> =
+        withContext(Dispatchers.IO) {
+            postWithModelFallback { model ->
+                ChatRequest(
+                    model = model,
+                    messages = listOf(
+                        ChatMessage(role = "system", content = SCARCITY_PROMPT),
+                        ChatMessage(role = "user", content = summary)
+                    ),
+                    temperature = 0.3,
+                    response_format = null
+                )
+            }.mapCatching { (body, _) ->
+                val lines = extractContent(body).lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                // 第一行分数（容错：从行中提取第一个数字），第二行评语
+                val scoreRaw = lines.firstOrNull()
+                    ?: throw IllegalStateException("稀缺性评估响应为空")
+                val score = Regex("""\d+(\.\d+)?""").find(scoreRaw)?.value?.toDoubleOrNull()
+                    ?: throw IllegalStateException("稀缺性评估分数解析失败：$scoreRaw")
+                ScarcityOutcome(
+                    score = score.coerceIn(0.0, 100.0),
+                    comment = lines.getOrNull(1) ?: ""
+                )
             }
         }
 

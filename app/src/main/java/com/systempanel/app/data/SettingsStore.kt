@@ -2,6 +2,7 @@ package com.systempanel.app.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -22,6 +23,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_LAST_SETTLEMENT = longPreferencesKey("last_settlement_day_start")
         private val KEY_THEME = stringPreferencesKey("theme_key")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        private val KEY_LAST_COMPETITIVENESS = doublePreferencesKey("last_competitiveness")
 
         /** 主题键：night 暗夜（默认）/ qing 玄青 / paper 宣纸 */
         const val THEME_NIGHT = "night"
@@ -94,5 +96,15 @@ class SettingsStore(private val context: Context) {
     /** 保存主题选择（全 App 即时切换） */
     suspend fun setThemeKey(key: String) {
         context.settingsDataStore.edit { it[KEY_THEME] = key }
+    }
+
+    /** 最近一次记录的竞争力指数（v0.3 §1.1：变化 >0.01 才写 DeltaRecord，用本值比对） */
+    val lastCompetitiveness: Flow<Double> = context.settingsDataStore.data.map { prefs ->
+        prefs[KEY_LAST_COMPETITIVENESS] ?: -1.0 // -1 表示从未记录，首次必然写入
+    }
+
+    /** 保存最近一次记录的竞争力指数 */
+    suspend fun setLastCompetitiveness(value: Double) {
+        context.settingsDataStore.edit { it[KEY_LAST_COMPETITIVENESS] = value }
     }
 }

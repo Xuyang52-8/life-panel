@@ -168,15 +168,15 @@ fun PermissionCenterScreen() {
         if (healthSdkAvailable) {
             PermissionItem(
                 title = "健康数据",
-                desc = "读取睡眠/运动/步数（系统 Health Connect），每日自动同步。",
+                desc = "读取睡眠/运动/步数（系统 Health Connect），每日自动同步。" +
+                    "也可在 Health Connect 应用权限列表中找到本应用手动开启。", // v0.3 §5：文字兜底指引
                 granted = healthGranted,
                 buttonText = "去授权",
                 restrictedHint = true // v0.2.1 修4：受限设置指引
             ) {
-                try {
+                // v0.3 §5：授权跳转三级兜底——PermissionController 合约 → HC 设置页 → 应用详情页
+                openHealthConnectPermissionFlow(context) {
                     healthLauncher.launch(AutoSync.HEALTH_PERMISSIONS)
-                } catch (e: Exception) {
-                    // Health Connect 弹窗异常时静默
                 }
             }
         } else {
@@ -338,6 +338,34 @@ private fun openAppDetails(context: Context) {
             Uri.parse("package:${context.packageName}")
         )
     )
+}
+
+/**
+ * Health Connect 授权跳转三级兜底（v0.3 §5）：
+ * 1. PermissionController 合约（系统健康应用弹窗）；
+ * 2. 合约失败 → 跳 Health Connect 设置页（ACTION_HEALTH_CONNECT_SETTINGS）；
+ * 3. 再失败 → 引导本应用详情页。
+ */
+private fun openHealthConnectPermissionFlow(context: Context, launchContract: () -> Unit) {
+    try {
+        launchContract()
+        return
+    } catch (e: Exception) {
+        // 合约失败，继续下一级兜底
+    }
+    try {
+        context.startActivity(
+            Intent("androidx.health.connect.client.action.HEALTH_CONNECT_SETTINGS")
+        )
+        return
+    } catch (e: Exception) {
+        // HC 设置页也不可用，继续下一级兜底
+    }
+    try {
+        openAppDetails(context)
+    } catch (e: Exception) {
+        // 应用详情页都打不开时静默（极端 ROM）
+    }
 }
 
 /** 从系统设置返回本页时自动刷新（返回递增计数，驱动状态重算） */

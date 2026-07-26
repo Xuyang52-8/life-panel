@@ -65,9 +65,10 @@ data class DeltaRecordEntity(
     val createdAt: Long,
     val target: String,
     val delta: Double,             // 正负变动量
-    val source: String,            // judge/appeal/decay/health/usage/init/manual
+    val source: String,            // judge/appeal/decay/health/usage/init/manual/system
     val reason: String,            // 一句话理由
-    val detailJson: String         // 完整判定/上下文 JSON
+    val detailJson: String,        // 完整判定/上下文 JSON
+    val locationName: String? = null // v0.3：大概位置（定位权限已开时记录，可空）
 )
 
 /**
@@ -116,4 +117,42 @@ data class WealthLogEntity(
     val newBalance: Double,
     val createdAt: Long,
     val note: String
+)
+
+/**
+ * 当前事项实体（v0.3 §4，最近在干的事）：
+ * AI 判定契约的 focus 字段维护（add/complete），也可在"我的"页手动完成/删除。
+ */
+@Entity(tableName = "focus_items")
+data class FocusItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,              // 事项内容（如"备考 Python"）
+    val status: String,            // active 进行中 / done 已完成
+    val createdAt: Long,
+    val updatedAt: Long,
+    val sortOrder: Int             // 展示排序（越小越靠前）
+)
+
+/**
+ * 称号实体（v0.3 §3 称号系统）：
+ * 8 个初始称号由引擎播种，条件满足时回填 unlockedAt，"我的"页称号墙展示。
+ */
+@Entity(tableName = "titles")
+data class TitleEntity(
+    @PrimaryKey val key: String,   // 称号唯一键（如 first_judge）
+    val name: String,              // 称号名（如 初醒）
+    val conditionDesc: String,     // 解锁条件描述
+    val unlockedAt: Long? = null   // 解锁时间戳，null 表示未解锁
+)
+
+/**
+ * 稀缺性评估实体（v0.3 §1.3，单行 id=1）：
+ * 每月 AI 评估一次（距上次 <25 天则按钮置灰），分数 0-100（4 位小数）+ 一句评语。
+ */
+@Entity(tableName = "scarcity_reports")
+data class ScarcityReportEntity(
+    @PrimaryKey val id: Int = 1,
+    val score: Double,             // 稀缺性分数 0-100，显示 4 位小数
+    val comment: String,           // AI 一句评语（组合稀缺度视角，冷静不吹捧）
+    val evaluatedAt: Long          // 评估时间戳
 )

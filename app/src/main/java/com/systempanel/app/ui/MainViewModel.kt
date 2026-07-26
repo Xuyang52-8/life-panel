@@ -13,14 +13,21 @@ import com.systempanel.app.data.ActionLogEntity
 import com.systempanel.app.data.AttributeEntity
 import com.systempanel.app.data.DailyReportEntity
 import com.systempanel.app.data.DeltaRecordEntity
+import com.systempanel.app.data.FocusItemEntity
 import com.systempanel.app.data.PanelDatabase
+import com.systempanel.app.data.ScarcityReportEntity
 import com.systempanel.app.data.SettingsStore
 import com.systempanel.app.data.ThoughtEntity
+import com.systempanel.app.data.TitleEntity
 import com.systempanel.app.data.WealthAccountEntity
 import com.systempanel.app.data.WealthLogEntity
 import com.systempanel.app.data.WeeklyReportEntity
+import com.systempanel.app.engine.AppliedDetail
+import com.systempanel.app.engine.DingBus
+import com.systempanel.app.engine.MetaCalc
 import com.systempanel.app.engine.StatEngine
 import com.systempanel.app.engine.Targets
+import com.systempanel.app.engine.TitleEngine
 import com.systempanel.app.location.LocationHelper
 import com.systempanel.app.widget.PanelWidget
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -41,7 +49,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = PanelDatabase.get(application)
     private val settings = SettingsStore(application)
-    private val engine = StatEngine(db, settings)
+    private val engine = StatEngine(db, settings, application)
 
     /**
      * DeepSeek 客户端（v0.2.1 修1 模型兼容层）：
@@ -109,6 +117,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         db.wealthLogDao().observeAll()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** 当前事项（v0.3 §4：进行中在前，已完成在后） */
+    val focusItems: StateFlow<List<FocusItemEntity>> =
+        db.focusItemDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 称号墙（v0.3 §3：8 个初始称号，unlockedAt 非空即已解锁） */
+    val titles: StateFlow<List<TitleEntity>> =
+        db.titleDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 稀缺性评估（v0.3 §1.3，"我的"页卡片；null 表示尚未评估过） */
+    val scarcity: StateFlow<ScarcityReportEntity?> =
+        db.scarcityDao().observe()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** 总经验（v0.3 §1.2：全部正向 DeltaRecord 累加，只增不减） */
+    val totalExp: StateFlow<Double> =
+        db.deltaRecordDao().observeTotalExp()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+
+    /** 竞争力指数（v0.3 §1.1：六大主属性均值加权合成，属性变动即时重算） */
+    val competitiveness: StateFlow<Double> =
+        attributes.map { MetaCalc.competitiveness(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
+
+    /** 等级信息（LV + 当前级进度 + 距下一级经验，由总经验派生） */
+    val levelInfo: StateFlow<MetaCalc.LevelInfo> =
+        totalExp.map { MetaCalc.levelInfo(it) }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                MetaCalc.levelInfo(0.0)
+            )
+
     /** DeepSeek API Key */
     val apiKey: StateFlow<String> =
         settings.apiKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -156,6 +198,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _connTest = MutableStateFlow<ConnTestState?>(null)
     val connTest: StateFlow<ConnTestState?> = _connTest.asStateFlow()
 
+    init {
+        // v0.3 §3：启动时检查一次称号（覆盖"每日结算后检查"场景；新解锁弹"叮！"横幅）
+        viewModelScope.launch {
+            try {
+                TitleEngine.checkAndUnlock(db).forEach { DingBus.titleUnlocked(it.name) }
+            } catch (e: Exception) {
+                // 称号检查失败静默，不影响主流程
+            }
+        }
+    }
+
     fun clearMessage() {
         _message.value = null
     }
@@ -187,7 +240,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val snapshot = buildAttributeSnapshot()
-                val result = api.judge(text, snapshot)
+                // v0.3 §4：附上进行中事项供 AI 匹配 complete
+                val focusTexts = db.focusItemDao().getActive().map { it.text }
+                val result = api.judge(text, snapshot, activeFocusItems = focusTexts)
                 result.onSuccess { outcome ->
                     applyJudgeOutcome(text, outcome)
                     _message.value = when (outcome.parsed.route.lowercase()) {
@@ -224,14 +279,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val log = db.actionLogDao().getById(logId) ?: return@launch
                 if (log.judgeStatus != "pending") return@launch // 已判定的不重复加分
                 val snapshot = buildAttributeSnapshot()
-                val result = api.judge(log.rawText, snapshot)
+                val focusTexts = db.focusItemDao().getActive().map { it.text }
+                val result = api.judge(log.rawText, snapshot, activeFocusItems = focusTexts)
                 result.onSuccess { outcome ->
                     val route = outcome.parsed.route.lowercase()
                     if (route == "thought" || route == "mixed") {
                         saveThought(log.rawText)
                     }
+                    var appliedDetail: AppliedDetail? = null
                     val newLog = if (route != "thought") {
                         val detail = engine.applyJudgment(outcome.parsed.judgments, outcome.parsed.hp)
+                        appliedDetail = detail
                         log.copy(
                             judgmentsJson = outcome.rawJson,
                             appliedDeltasJson = engine.serializeApplied(detail),
@@ -248,6 +306,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     db.actionLogDao().update(newLog)
                     outcome.parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
+                    // v0.3：当前事项 add/complete + "叮！"加点横幅 + 称号检查
+                    handleFocusSignal(outcome.parsed.focus)
+                    appliedDetail?.let { emitDingEvents(it) }
+                    checkTitlesWithDing()
                     PanelWidget().updateAll(getApplication())
                     _message.value = "重试判定成功"
                 }.onFailure { e ->
@@ -274,7 +336,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    /** 判定成功的统一落点：AI 分流（想法集）+ 引擎本地算分 + 写日志 + Widget 刷新 */
+    /** 判定成功的统一落点：AI 分流（想法集）+ 引擎本地算分 + 写日志 + 当前事项 + 叮横幅 + Widget 刷新 */
     private suspend fun applyJudgeOutcome(text: String, outcome: DeepSeekClient.JudgmentOutcome) {
         val parsed = outcome.parsed
         val route = parsed.route.lowercase()
@@ -282,10 +344,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (route == "thought" || route == "mixed") {
             saveThought(text)
         }
+        var appliedDetail: AppliedDetail? = null
         // 行动部分：action / mixed 都走判定流程
         if (route != "thought") {
             // 引擎本地算分（绝不直接接受 AI 给的数值）
             val detail = engine.applyJudgment(parsed.judgments, parsed.hp)
+            appliedDetail = detail
             db.actionLogDao().insert(
                 ActionLogEntity(
                     createdAt = System.currentTimeMillis(),
@@ -300,8 +364,185 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         // AI 建议新技能 → 弹窗待用户确认
         parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
+        // v0.3 §4：当前事项 add/complete 识别（AI 只做识别，不主动派任务）
+        handleFocusSignal(parsed.focus)
+        // v0.3 §3："叮！"加点即时反馈横幅 + 称号解锁检查
+        appliedDetail?.let { emitDingEvents(it) }
+        checkTitlesWithDing()
         // 判定应用后刷新 Widget
         PanelWidget().updateAll(getApplication())
+    }
+
+    // ---------- v0.3 判定善后：当前事项 / 叮横幅 / 称号 ----------
+
+    /**
+     * 处理 AI 的当前事项信号（v0.3 §4）：
+     * add → 新增进行中事项（按文本去重）；complete → 匹配已有事项标记完成（精确优先，其次互相包含）。
+     */
+    private suspend fun handleFocusSignal(focus: com.systempanel.app.api.FocusSignal?) {
+        val signal = focus ?: return
+        val text = signal.text.trim()
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        when (signal.action.lowercase()) {
+            "add" -> {
+                val active = db.focusItemDao().getActive()
+                if (active.any { it.text == text }) return // 相同事项不重复添加
+                // 新事项排到最前：sortOrder 取当前最小值 -1
+                val minOrder = active.minOfOrNull { it.sortOrder } ?: 0
+                db.focusItemDao().insert(
+                    FocusItemEntity(
+                        text = text,
+                        status = "active",
+                        createdAt = now,
+                        updatedAt = now,
+                        sortOrder = minOrder - 1
+                    )
+                )
+            }
+            "complete" -> {
+                val active = db.focusItemDao().getActive()
+                val hit = active.firstOrNull { it.text == text }
+                    ?: active.firstOrNull { it.text.contains(text) || text.contains(it.text) }
+                    ?: return // 匹配不到则静默忽略（AI 只做识别）
+                db.focusItemDao().update(hit.copy(status = "done", updatedAt = now))
+            }
+            // none 或其他：不处理
+        }
+    }
+
+    /** 按引擎应用结果发"叮！"横幅事件（加点主色 / 扣分警告色，v0.3 §3） */
+    private suspend fun emitDingEvents(detail: AppliedDetail) {
+        val names = db.attributeDao().getAll().associate { it.target to it.displayName }
+        detail.deltas.forEach { d ->
+            val name = names[d.target] ?: Targets.displayNameOf(d.target)
+            val sign = if (d.delta >= 0) "+" else ""
+            val text = "$name $sign${Targets.fmt(d.delta)}"
+            if (d.delta >= 0) DingBus.gain(text) else DingBus.penalty(text)
+        }
+        if (detail.hpDelta != 0.0) {
+            val sign = if (detail.hpDelta >= 0) "+" else ""
+            val text = "HP $sign${Targets.fmt(detail.hpDelta)}"
+            if (detail.hpDelta >= 0) DingBus.gain(text) else DingBus.penalty(text)
+        }
+    }
+
+    /** 称号检查：新解锁的逐个发"叮！解锁称号【XXX】"横幅（v0.3 §3） */
+    private suspend fun checkTitlesWithDing() {
+        try {
+            TitleEngine.checkAndUnlock(db).forEach { DingBus.titleUnlocked(it.name) }
+        } catch (e: Exception) {
+            // 称号检查失败静默，不影响主流程
+        }
+    }
+
+    // ---------- 当前事项管理（v0.3 §4，"我的"页长按手动完成/删除） ----------
+
+    /** 手动完成事项 */
+    fun completeFocusItem(id: Long) {
+        viewModelScope.launch {
+            val item = db.focusItemDao().observeAll().first().firstOrNull { it.id == id } ?: return@launch
+            db.focusItemDao().update(item.copy(status = "done", updatedAt = System.currentTimeMillis()))
+            PanelWidget().updateAll(getApplication())
+            _message.value = "事项已完成"
+        }
+    }
+
+    /** 删除事项 */
+    fun deleteFocusItem(id: Long) {
+        viewModelScope.launch {
+            db.focusItemDao().deleteById(id)
+            PanelWidget().updateAll(getApplication())
+            _message.value = "事项已删除"
+        }
+    }
+
+    // ---------- 稀缺性月度评估（v0.3 §1.3） ----------
+
+    /** 距下次可评估的剩余天数（0 表示现在可评估；评估间隔 25 天） */
+    fun scarcityCooldownDays(report: ScarcityReportEntity?): Int {
+        if (report == null) return 0
+        val elapsed = System.currentTimeMillis() - report.evaluatedAt
+        val remaining = 25L * 24 * 3600 * 1000 - elapsed
+        return if (remaining <= 0) 0 else (remaining / (24L * 3600 * 1000)).toInt() + 1
+    }
+
+    /**
+     * 发起稀缺性评估：技能组全项 + 经验组全项 + 近30天变动摘要 + 最近想法关键词 → DeepSeek。
+     * 距上次 <25 天则拒绝并提示（按钮在 UI 层已置灰，这里做兜底）。
+     */
+    fun evaluateScarcity() {
+        if (_busy.value) return
+        viewModelScope.launch {
+            val last = db.scarcityDao().get()
+            val cooldown = scarcityCooldownDays(last)
+            if (cooldown > 0) {
+                _message.value = "距上次评估不足 25 天，还需等待 $cooldown 天"
+                return@launch
+            }
+            val key = settings.apiKey.first()
+            if (key.isBlank()) {
+                _message.value = "未配置 API Key，无法评估"
+                return@launch
+            }
+            _busy.value = true
+            try {
+                val summary = buildScarcitySummary()
+                val result = api.evaluateScarcity(summary)
+                result.onSuccess { outcome ->
+                    db.scarcityDao().upsert(
+                        ScarcityReportEntity(
+                            id = 1,
+                            score = outcome.score,
+                            comment = outcome.comment,
+                            evaluatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    _message.value = "稀缺性评估完成"
+                }.onFailure { e ->
+                    _message.value = "评估失败：${e.message ?: "网络错误"}"
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /** 稀缺性评估输入汇总：技能/经验全项 + 近30天 DeltaRecord 摘要 + 最近想法关键词 */
+    private suspend fun buildScarcitySummary(): String {
+        val now = System.currentTimeMillis()
+        val attrs = db.attributeDao().getAll()
+        val recentRecords = db.deltaRecordDao().getSince(now - 30L * 24 * 3600 * 1000)
+        val recentThoughts = db.thoughtDao().getRange(now - 30L * 24 * 3600 * 1000, now + 60_000)
+        val attrNames = attrs.associate { it.target to it.displayName }
+        return buildString {
+            append("【技能组全项】\n")
+            attrs.filter { it.groupKey == "skill" }.forEach {
+                append("- ").append(it.displayName).append("：").append(Targets.fmt(it.value)).append("\n")
+            }
+            append("\n【经验组全项】\n")
+            attrs.filter { it.groupKey == "exp" }.forEach {
+                append("- ").append(it.displayName).append("：").append(Targets.fmt(it.value)).append("\n")
+            }
+            append("\n【近30天变动摘要】\n")
+            if (recentRecords.isEmpty()) {
+                append("（无变动记录）\n")
+            } else {
+                // 按 target 聚合：正向次数 + 累计变动，取变动最大的 15 项
+                recentRecords
+                    .groupBy { it.target }
+                    .map { (target, list) -> target to list.sumOf { it.delta } }
+                    .sortedByDescending { kotlin.math.abs(it.second) }
+                    .take(15)
+                    .forEach { (target, sum) ->
+                        val sign = if (sum >= 0) "+" else ""
+                        append("- ").append(attrNames[target] ?: Targets.displayNameOf(target))
+                            .append(" ").append(sign).append(Targets.fmt(sum)).append("\n")
+                    }
+            }
+            append("\n【最近想法关键词】\n")
+            append(highFrequencyWords(recentThoughts.takeLast(100).map { it.text }))
+        }
     }
 
     /** 写一条想法（可选定位：已授权则取大概地名，失败静默留空） */
@@ -355,6 +596,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             appealed = 1
                         )
                     )
+                    // v0.3 §3：终审产生的加点也弹"叮！"横幅 + 称号检查
+                    emitDingEvents(detail)
+                    checkTitlesWithDing()
                     PanelWidget().updateAll(getApplication())
                     _message.value = "申诉已完成终审"
                 }.onFailure { e ->
@@ -471,6 +715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             createdAt = System.currentTimeMillis()
                         )
                     )
+                    checkTitlesWithDing() // v0.3 §3：【先知】首次生成想法周报
                     _message.value = "本周想法周报已生成"
                 }.onFailure { e ->
                     _message.value = "周报生成失败：${e.message ?: "网络错误"}"
@@ -669,7 +914,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val snapshot = buildAttributeSnapshot()
-                val result = api.judge(text, snapshot)
+                // v0.3 §4：附上进行中事项供 AI 匹配 complete
+                val focusTexts = db.focusItemDao().getActive().map { it.text }
+                val result = api.judge(text, snapshot, activeFocusItems = focusTexts)
                 result.onSuccess { outcome ->
                     applyJudgeOutcome(text, outcome)
                     val route = outcome.parsed.route.lowercase()

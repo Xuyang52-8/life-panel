@@ -31,6 +31,17 @@ data class SuggestSkill(
 )
 
 /**
+ * 当前事项信号（v0.3 §4）：
+ * AI 只做识别，不主动派任务——用户说"我开始备考Python"→ add；
+ * 说"我考完二级了"→ 匹配已有事项 complete；无关则 none。
+ */
+@Serializable
+data class FocusSignal(
+    val action: String = "none", // add / complete / none
+    val text: String = ""        // 事项文本（complete 时为匹配到的已有事项原文）
+)
+
+/**
  * AI 判定响应（response_format=json_object 的解析结果）。
  * v0.2 §4：route 分流 —— action 只判行动 / thought 只写想法集 / mixed 两者都做。
  */
@@ -40,6 +51,7 @@ data class JudgmentResponse(
     val judgments: List<Judgment> = emptyList(),
     val hp: HpSignal? = null,
     val suggestSkill: SuggestSkill? = null,
+    val focus: FocusSignal? = null, // v0.3 §4：当前事项识别（add/complete/none）
     val comment: String = ""
 )
 

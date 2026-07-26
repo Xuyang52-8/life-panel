@@ -118,9 +118,10 @@ fun AttributeDetailScreen(
                 )
             }
             if (timeline.isEmpty()) {
+                // v0.3 §5：时间线空态提示
                 item(key = "timeline_empty") {
                     Text(
-                        text = "（暂无变动记录）",
+                        text = "还没有变动记录，去说点什么吧",
                         color = PanelTextSub,
                         fontSize = 12.sp
                     )
@@ -281,8 +282,13 @@ private fun DeltaRecordRow(record: DeltaRecordEntity, names: Map<String, String>
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // v0.3 §5：每条显示"时间·地点·±变动·原因"（地点可空）
+                val timePlace = buildString {
+                    append(timeFormat.format(Date(record.createdAt)))
+                    record.locationName?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
+                }
                 Text(
-                    text = timeFormat.format(Date(record.createdAt)),
+                    text = timePlace,
                     color = PanelTextSub,
                     fontSize = 11.sp
                 )
@@ -336,5 +342,6 @@ private fun sourceLabel(source: String): String = when (source) {
     "usage" -> "屏幕"
     "init" -> "初始化"
     "manual" -> "手动"
+    "system" -> "系统" // v0.3：竞争力指数重算
     else -> source
 }

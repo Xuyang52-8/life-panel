@@ -38,10 +38,11 @@ object Targets {
         // 精神
         Seed("spirit.discipline", "spirit", "自律", 35.0),
         Seed("spirit.mood", "spirit", "心境", 60.0),
-        // 魅力
+        // 魅力（v0.3 新增子项 charm.sexual 性能力，初始 35.0，与体质强相关）
         Seed("charm.expression", "charm", "表达", 40.0),
         Seed("charm.image", "charm", "形象", 45.0),
-        Seed("charm.social", "charm", "社交", 38.0)
+        Seed("charm.social", "charm", "社交", 38.0),
+        Seed("charm.sexual", "charm", "性能力", 35.0)
     )
 
     /** HP 初始值 */
@@ -52,6 +53,9 @@ object Targets {
 
     /** HP 在 DeltaRecord 中使用的伪 target */
     const val HP_TARGET = "hp"
+
+    /** 竞争力指数在 DeltaRecord 中使用的伪 target（v0.3 §1.1，source=system） */
+    const val META_COMPETITIVENESS = "meta.competitiveness"
 
     /** 取 target 归属的主属性分组（groupKey 即 target 前缀） */
     fun groupOf(target: String): String =
@@ -68,9 +72,10 @@ object Targets {
         else -> groupKey
     }
 
-    /** 时间线/日志里 target 的显示名（hp 特殊处理，其余回退原名） */
+    /** 时间线/日志里 target 的显示名（hp/竞争力 特殊处理，其余回退原名） */
     fun displayNameOf(target: String, entityName: String? = null): String = when {
         target == HP_TARGET -> "HP"
+        target == META_COMPETITIVENESS -> "竞争力指数"
         entityName != null -> entityName
         else -> target
     }

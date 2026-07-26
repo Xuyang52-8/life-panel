@@ -40,8 +40,15 @@ class DailySettlementWorker(
     override suspend fun doWork(): Result {
         return try {
             val db = PanelDatabase.get(applicationContext)
-            val engine = StatEngine(db, SettingsStore(applicationContext))
+            val engine = StatEngine(db, SettingsStore(applicationContext), applicationContext)
             engine.settleIfNeeded() // 幂等：同一天只结算一次
+            // v0.3 §3：每日结算后检查称号（解锁事件入总线，App 下次前台时弹出）
+            try {
+                com.systempanel.app.engine.TitleEngine.checkAndUnlock(db)
+                    .forEach { com.systempanel.app.engine.DingBus.titleUnlocked(it.name) }
+            } catch (e: Exception) {
+                // 称号检查失败静默，不影响结算主流程
+            }
             // 自动化同步：健康数据 + 屏幕使用统计（权限未开时内部静默跳过）
             com.systempanel.app.auto.AutoSync.runAll(applicationContext)
             // 每日结算后刷新 Widget

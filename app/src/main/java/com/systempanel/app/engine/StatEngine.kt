@@ -1,5 +1,6 @@
 package com.systempanel.app.engine
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.systempanel.app.api.HpSignal
 import com.systempanel.app.api.Judgment
@@ -8,6 +9,7 @@ import com.systempanel.app.data.DeltaRecordEntity
 import com.systempanel.app.data.HpEntity
 import com.systempanel.app.data.PanelDatabase
 import com.systempanel.app.data.SettingsStore
+import com.systempanel.app.location.LocationHelper
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -42,7 +44,9 @@ data class AppliedDetail(
  */
 class StatEngine(
     private val db: PanelDatabase,
-    private val settings: SettingsStore
+    private val settings: SettingsStore,
+    /** v0.3：可选 Context，定位权限已开时为判定/健康/屏幕统计记录写大概位置 */
+    private val appContext: Context? = null
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -65,6 +69,7 @@ class StatEngine(
         const val SRC_USAGE = "usage"        // 屏幕使用统计
         const val SRC_INIT = "init"          // 初始化导入
         const val SRC_MANUAL = "manual"      // 手动技能调整
+        const val SRC_SYSTEM = "system"      // 系统合成（v0.3：竞争力指数重算）
 
         // 健康/屏幕统计自动加成常量（SPEC_v0.2 §8/§9）
         const val HEALTH_EXERCISE_ENDURANCE_GAIN = 0.05 // 有运动 → body.endurance +0.05
@@ -105,14 +110,15 @@ class StatEngine(
 
     // ---------- DeltaRecord 写入（§3：任何数值变动必须留痕） ----------
 
-    /** 写一条变动记录（须在事务内调用） */
+    /** 写一条变动记录（须在事务内调用）；locationName 为可选大概位置（v0.3 §5） */
     private suspend fun record(
         target: String,
         delta: Double,
         source: String,
         reason: String,
         detailJson: String = "{}",
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        locationName: String? = null
     ) {
         db.deltaRecordDao().insert(
             DeltaRecordEntity(
@@ -121,9 +127,47 @@ class StatEngine(
                 delta = delta,
                 source = source,
                 reason = reason,
-                detailJson = detailJson
+                detailJson = detailJson,
+                locationName = locationName
             )
         )
+    }
+
+    /** 取一次大概位置名（定位权限未开/失败静默返回 null，v0.3 §5） */
+    private suspend fun fetchPlaceName(): String? {
+        val ctx = appContext ?: return null
+        return try {
+            LocationHelper.fetchCoarsePlace(ctx)?.name
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // ---------- 竞争力指数（v0.3 §1.1，只读合成值） ----------
+
+    /**
+     * 重算竞争力指数：六大主属性均值加权合成；
+     * 与上次记录值相比变化 >0.01 时写一条 DeltaRecord（target=meta.competitiveness，source=system）。
+     * 每次属性变动后由引擎各入口调用。
+     */
+    suspend fun refreshCompetitiveness(now: Long = System.currentTimeMillis()) {
+        val attrs = db.attributeDao().getAll()
+        if (attrs.isEmpty()) return
+        val comp = MetaCalc.competitiveness(attrs)
+        val last = settings.lastCompetitiveness.first()
+        if (last < 0.0 || kotlin.math.abs(comp - last) > 0.01) {
+            db.withTransaction {
+                record(
+                    target = Targets.META_COMPETITIVENESS,
+                    delta = if (last < 0.0) comp else comp - last,
+                    source = SRC_SYSTEM,
+                    reason = "竞争力指数重算：${Targets.fmt(comp)}",
+                    detailJson = "{\"value\":$comp}",
+                    now = now
+                )
+            }
+            settings.setLastCompetitiveness(comp)
+        }
     }
 
     // ---------- 初始化 ----------
@@ -151,6 +195,8 @@ class StatEngine(
         if (db.hpDao().get() == null) {
             db.hpDao().upsert(HpEntity(id = 1, value = Targets.INITIAL_HP, updatedAt = now))
         }
+        // v0.3 §3：播种 8 个初始称号
+        TitleEngine.seedIfEmpty(db)
     }
 
     // ---------- 行动判定应用 ----------
@@ -169,7 +215,9 @@ class StatEngine(
         excludeLogId: Long? = null,
         now: Long = System.currentTimeMillis()
     ): AppliedDetail {
-        return db.withTransaction {
+        // v0.3 §5：定位权限已开则记录大概位置（整个判定共用一次定位结果）
+        val placeName = fetchPlaceName()
+        val detail = db.withTransaction {
             val hpEntity = db.hpDao().get() ?: HpEntity(id = 1, value = Targets.INITIAL_HP, updatedAt = now)
             // HP<60 → 成长效率 ×0.7
             val efficiency = if (hpEntity.value < LOW_HP_THRESHOLD) LOW_HP_FACTOR else 1.0
@@ -233,7 +281,8 @@ class StatEngine(
                     source = source,
                     reason = j.reason.ifBlank { if (kind == "penalty") "堕落行为扣分" else "行动增益" },
                     detailJson = json.encodeToString(Judgment.serializer(), j),
-                    now = now
+                    now = now,
+                    locationName = placeName
                 )
                 applied.add(AppliedDelta(target = j.target, delta = delta, kind = kind))
             }
@@ -255,12 +304,16 @@ class StatEngine(
                     detailJson = hpSignal?.let {
                         json.encodeToString(HpSignal.serializer(), it)
                     } ?: "{}",
-                    now = now
+                    now = now,
+                    locationName = placeName
                 )
             }
 
             AppliedDetail(deltas = applied, hpDelta = hpDelta)
         }
+        // v0.3 §1.1：属性变动后即时重算竞争力指数
+        refreshCompetitiveness(now)
+        return detail
     }
 
     /** 申诉终审应用：先回滚旧变动，再按终审结果重新应用（SPEC §6.3，回滚与新值均写 appeal 记录） */
@@ -427,6 +480,8 @@ class StatEngine(
             }
             db.attributeDao().upsertAll(updated)
         }
+        // v0.3 §1.1：每日衰减后重算竞争力指数
+        refreshCompetitiveness(now)
     }
 
     /** 当前每日衰减速率（用于"衰减中 −x.xxxx/天"提示；missedDays<3 返回 0） */
@@ -462,6 +517,7 @@ class StatEngine(
                 now = now
             )
         }
+        refreshCompetitiveness(now) // v0.3：新技能影响技能组均值
         return entity
     }
 
@@ -484,6 +540,7 @@ class StatEngine(
                 now = now
             )
         }
+        refreshCompetitiveness(now) // v0.3 §1.1
     }
 
     // ---------- 初始化导入（v0.2 §6 评估档案） ----------
@@ -508,6 +565,7 @@ class StatEngine(
                 }
             }
         }
+        refreshCompetitiveness(now) // v0.3 §1.1
     }
 
     // ---------- 自动化：Health Connect（v0.2 §8） ----------
@@ -562,6 +620,7 @@ class StatEngine(
      */
     suspend fun applyHealthExercise(now: Long = System.currentTimeMillis()): Boolean {
         if (hasAutoRecordToday(SRC_HEALTH, "exercise", now)) return false // 幂等
+        val placeName = fetchPlaceName() // v0.3 §5：定位权限已开则记录大概位置
         db.withTransaction {
             // 耐力 +0.05（自动化加成不走增益公式、不占每日上限，但仍写 todayDelta）
             db.attributeDao().getByTarget("body.endurance")?.let { attr ->
@@ -578,7 +637,8 @@ class StatEngine(
                     source = SRC_HEALTH,
                     reason = "健康同步：昨日有运动记录",
                     detailJson = "{\"kind\":\"exercise\"}",
-                    now = now
+                    now = now,
+                    locationName = placeName
                 )
             }
             // HP +3
@@ -590,9 +650,11 @@ class StatEngine(
                 source = SRC_HEALTH,
                 reason = "健康同步：昨日有运动记录，HP +3",
                 detailJson = "{\"kind\":\"exercise\"}",
-                now = now
+                now = now,
+                locationName = placeName
             )
         }
+        refreshCompetitiveness(now) // v0.3 §1.1：耐力变动影响竞争力
         return true
     }
 
@@ -601,6 +663,7 @@ class StatEngine(
     /** 短视频超标扣分：昨日抖音+快手前台 > 2h → spirit.discipline −0.2（幂等，写 usage 记录） */
     suspend fun applyUsageShortVideoPenalty(totalMillis: Long, now: Long = System.currentTimeMillis()): Boolean {
         if (hasAutoRecordToday(SRC_USAGE, "shortvideo", now)) return false // 幂等
+        val placeName = fetchPlaceName() // v0.3 §5
         db.withTransaction {
             db.attributeDao().getByTarget("spirit.discipline")?.let { attr ->
                 db.attributeDao().update(
@@ -616,10 +679,12 @@ class StatEngine(
                     source = SRC_USAGE,
                     reason = "昨日短视频 ${totalMillis / 60000} 分钟，超过 2 小时上限",
                     detailJson = "{\"kind\":\"shortvideo\",\"totalMillis\":$totalMillis}",
-                    now = now
+                    now = now,
+                    locationName = placeName
                 )
             }
         }
+        refreshCompetitiveness(now) // v0.3 §1.1：自律扣分影响竞争力
         return true
     }
 

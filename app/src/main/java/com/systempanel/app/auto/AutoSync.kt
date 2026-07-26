@@ -45,7 +45,7 @@ object AutoSync {
     /** 每日结算后自动同步入口（权限缺失时静默跳过对应项） */
     suspend fun runAll(context: Context) {
         val db = PanelDatabase.get(context)
-        val engine = StatEngine(db, SettingsStore(context))
+        val engine = StatEngine(db, SettingsStore(context), context)
         try {
             syncHealth(context, engine)
         } catch (e: Exception) {

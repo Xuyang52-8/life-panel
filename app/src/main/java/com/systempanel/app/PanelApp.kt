@@ -21,13 +21,20 @@ class PanelApp : Application() {
     override fun onCreate() {
         super.onCreate()
         val db = PanelDatabase.get(this)
-        val engine = StatEngine(db, SettingsStore(this))
+        val engine = StatEngine(db, SettingsStore(this), this@PanelApp)
 
         appScope.launch {
             // 首次启动写入初始数据（v0.2 §1 六大主属性种子值）
             engine.seedIfEmpty()
             // App 启动时执行一次今日结算兜底（幂等，SPEC §4.2 / §8）
             engine.settleIfNeeded()
+            // v0.3 §3：每日结算后检查称号（新解锁弹"叮！"横幅，App 在前台时可见）
+            try {
+                com.systempanel.app.engine.TitleEngine.checkAndUnlock(db)
+                    .forEach { com.systempanel.app.engine.DingBus.titleUnlocked(it.name) }
+            } catch (e: Exception) {
+                // 称号检查失败静默，不影响主流程
+            }
             // 自动化同步兜底：健康数据 + 屏幕使用统计（权限未开时静默跳过）
             com.systempanel.app.auto.AutoSync.runAll(this@PanelApp)
             // 结算后刷新桌面小组件

@@ -62,6 +62,10 @@ interface ActionLogDao {
     @Query("SELECT * FROM action_logs WHERE id = :id")
     suspend fun getById(id: Long): ActionLogEntity?
 
+    /** 已完成判定的日志数（v0.3 称号【初醒】检查用） */
+    @Query("SELECT COUNT(*) FROM action_logs WHERE judgeStatus = 'done'")
+    suspend fun countDone(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ActionLogEntity): Long
 
@@ -99,6 +103,14 @@ interface DeltaRecordDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DeltaRecordEntity): Long
+
+    /** 总经验（v0.3 §1.2）：全部正向 delta 累加（衰减/扣分不扣经验，只增不减），表变动时自动刷新 */
+    @Query("SELECT COALESCE(SUM(delta), 0) FROM delta_records WHERE delta > 0 AND target != 'meta.competitiveness'")
+    fun observeTotalExp(): Flow<Double>
+
+    /** 某时间点之后的全部记录（称号连续天数检查用） */
+    @Query("SELECT * FROM delta_records WHERE createdAt >= :since ORDER BY createdAt ASC")
+    suspend fun getSince(since: Long): List<DeltaRecordEntity>
 }
 
 /** 想法 DAO（v0.2 §4 念叨模式） */
@@ -115,6 +127,10 @@ interface ThoughtDao {
     @Query("SELECT COUNT(*) FROM thoughts WHERE createdAt >= :dayStart AND createdAt < :dayEnd")
     suspend fun countInRange(dayStart: Long, dayEnd: Long): Int
 
+    /** 想法总条数（v0.3 称号【收藏家】检查用） */
+    @Query("SELECT COUNT(*) FROM thoughts")
+    suspend fun countAll(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ThoughtEntity): Long
 
@@ -127,6 +143,10 @@ interface ThoughtDao {
 interface WeeklyReportDao {
     @Query("SELECT * FROM weekly_reports ORDER BY weekStartDate DESC")
     fun observeAll(): Flow<List<WeeklyReportEntity>>
+
+    /** 周报总数（v0.3 称号【先知】检查用） */
+    @Query("SELECT COUNT(*) FROM weekly_reports")
+    suspend fun countAll(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: WeeklyReportEntity)
@@ -159,4 +179,57 @@ interface WealthLogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: WealthLogEntity): Long
+}
+
+/** 当前事项 DAO（v0.3 §4） */
+@Dao
+interface FocusItemDao {
+    /** 全部事项：进行中在前（按 sortOrder），已完成在后（按完成时间倒序） */
+    @Query("SELECT * FROM focus_items ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, CASE WHEN status = 'active' THEN sortOrder ELSE -updatedAt END ASC")
+    fun observeAll(): Flow<List<FocusItemEntity>>
+
+    /** 进行中的事项（Widget 最多取 3 条） */
+    @Query("SELECT * FROM focus_items WHERE status = 'active' ORDER BY sortOrder ASC")
+    suspend fun getActive(): List<FocusItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: FocusItemEntity): Long
+
+    @Update
+    suspend fun update(entity: FocusItemEntity)
+
+    @Query("DELETE FROM focus_items WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+/** 称号 DAO（v0.3 §3） */
+@Dao
+interface TitleDao {
+    @Query("SELECT * FROM titles ORDER BY rowid ASC")
+    fun observeAll(): Flow<List<TitleEntity>>
+
+    @Query("SELECT * FROM titles")
+    suspend fun getAll(): List<TitleEntity>
+
+    @Query("SELECT COUNT(*) FROM titles")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<TitleEntity>)
+
+    @Update
+    suspend fun update(entity: TitleEntity)
+}
+
+/** 稀缺性评估 DAO（v0.3 §1.3，单行 id=1） */
+@Dao
+interface ScarcityDao {
+    @Query("SELECT * FROM scarcity_reports WHERE id = 1")
+    fun observe(): Flow<ScarcityReportEntity?>
+
+    @Query("SELECT * FROM scarcity_reports WHERE id = 1")
+    suspend fun get(): ScarcityReportEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: ScarcityReportEntity)
 }
