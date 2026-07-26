@@ -16,10 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +57,7 @@ import kotlin.math.sin
  * 3. 底部中央记忆笔大圆钮在底部导航中（MainActivity）。
  * 断档警告压缩为顶部一条横幅（有警告时才出现，点击跳对应详情）。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PanelScreen(
     viewModel: MainViewModel,
@@ -64,10 +67,21 @@ fun PanelScreen(
     val hp by viewModel.hp.collectAsState()
     val competitiveness by viewModel.competitiveness.collectAsState()
     val levelInfo by viewModel.levelInfo.collectAsState()
+    // v0.3.1 §1.1：首屏两个实时数字（今日已记录条数 / 连续记录天数）
+    val todayCount by viewModel.todayRecordCount.collectAsState()
+    val streak by viewModel.recordStreak.collectAsState()
+    // v0.3.1 §1.2：下拉刷新（今日数据重载 + 小组件刷新）
+    val refreshing by viewModel.panelRefreshing.collectAsState()
 
     // 最紧急一条断档警告（missedDays 最大且 ≥2）
     val urgent = attributes.filter { it.missedDays >= 2 }.maxByOrNull { it.missedDays }
 
+    // 下拉刷新：触发今日数据重载 + 小组件刷新（v0.3.1 §1.2）
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { viewModel.refreshPanel() },
+        modifier = Modifier.fillMaxSize()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,7 +108,7 @@ fun PanelScreen(
                 Text(
                     text = warnText,
                     color = PanelDown,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                 )
@@ -119,7 +133,7 @@ fun PanelScreen(
                         Text(
                             text = "LV.${levelInfo.level}",
                             color = androidx.compose.ui.graphics.Color.White,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
@@ -146,7 +160,7 @@ fun PanelScreen(
 
                 // 经验进度条 + "距 LV.n+1 还差 X.XX"
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "EXP", color = PanelTextSub, fontSize = 11.sp)
+                    Text(text = "EXP", color = PanelTextSub, fontSize = 12.sp)
                     Spacer(Modifier.width(8.dp))
                     LinearProgressIndicator(
                         progress = { levelInfo.progress },
@@ -159,7 +173,16 @@ fun PanelScreen(
                 Text(
                     text = "距 LV.${levelInfo.level + 1} 还差 ${String.format("%.2f", levelInfo.remaining)}",
                     color = PanelTextSub,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.End)
+                )
+
+                // v0.3.1 §1.1：今日已记录条数 · 连续记录天数（经验条下方一行小字，不抢视觉）
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "今日已记录 $todayCount 条 · 连续记录 $streak 天",
+                    color = PanelTextSub,
+                    fontSize = 12.sp,
                     modifier = Modifier.align(Alignment.End)
                 )
 
@@ -167,7 +190,7 @@ fun PanelScreen(
 
                 // HP 条（带数值；HP<60 低迷提示）
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = "HP", color = PanelTextSub, fontSize = 11.sp)
+                    Text(text = "HP", color = PanelTextSub, fontSize = 12.sp)
                     Spacer(Modifier.width(8.dp))
                     LinearProgressIndicator(
                         progress = { (hp / 100.0).toFloat().coerceIn(0f, 1f) },
@@ -188,7 +211,7 @@ fun PanelScreen(
                     Text(
                         text = "状态低迷：成长效率 ×0.7",
                         color = PanelDown,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         modifier = Modifier.align(Alignment.Start)
                     )
                 }
@@ -222,7 +245,7 @@ fun PanelScreen(
                 Text(
                     text = "点击轴向查看详情",
                     color = PanelTextSub,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
             }
@@ -230,6 +253,7 @@ fun PanelScreen(
 
         Spacer(Modifier.height(8.dp))
     }
+    } // PullToRefreshBox
 }
 
 /**
@@ -319,7 +343,7 @@ private fun RadarChart(
             val label = "${axes[i].first}\n${String.format("%.1f", axes[i].second)}"
             val layoutResult = textMeasurer.measure(
                 text = label,
-                style = TextStyle(color = labelColor, fontSize = 11.sp, lineHeight = 14.sp)
+                style = TextStyle(color = labelColor, fontSize = 12.sp, lineHeight = 14.sp)
             )
             val anchor = axisPoint(i, 1.22f)
             // 以锚点为中心绘制文本块

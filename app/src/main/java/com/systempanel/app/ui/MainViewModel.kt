@@ -1,6 +1,7 @@
 package com.systempanel.app.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,6 +15,8 @@ import com.systempanel.app.data.AttributeEntity
 import com.systempanel.app.data.DailyReportEntity
 import com.systempanel.app.data.DeltaRecordEntity
 import com.systempanel.app.data.FocusItemEntity
+import com.systempanel.app.data.MediaEntity
+import com.systempanel.app.data.MediaFileStore
 import com.systempanel.app.data.PanelDatabase
 import com.systempanel.app.data.ScarcityReportEntity
 import com.systempanel.app.data.SettingsStore
@@ -35,7 +38,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -171,10 +176,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val themeKey: StateFlow<String> =
         settings.themeKey.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.THEME_NIGHT)
 
+    /** 全部图片附件（v0.3.1 §2：想法 Tab 相册网格 + 各条目缩略图按 owner 过滤） */
+    val allMedia: StateFlow<List<MediaEntity>> =
+        db.mediaDao().observeAll()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 今日已记录条数（v0.3.1 §1.1：今日 ActionLog + Thought 合计，实时） */
+    val todayRecordCount: StateFlow<Int> =
+        combine(todayLogs, thoughts) { logs, allThoughts ->
+            val dayStart = engine.dayStartMillis()
+            logs.size + allThoughts.count { it.createdAt >= dayStart }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    /** 连续记录天数（v0.3.1 §1.1：最近连续有记录（日志或想法）的天数；今天还没记录则从昨天起算） */
+    val recordStreak: StateFlow<Int> =
+        combine(db.actionLogDao().observeAllCreatedAt(), thoughts) { logTimes, allThoughts ->
+            computeRecordStreak(logTimes + allThoughts.map { it.createdAt })
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    /** 连续记录天数计算：有记录的自然日集合，从今天（无记录则昨天）向前逐日连续计数 */
+    private fun computeRecordStreak(times: List<Long>): Int {
+        if (times.isEmpty()) return 0
+        val days = times.map { engine.dayStartMillis(it) }.toSet()
+        var cursor = engine.dayStartMillis()
+        if (cursor !in days) cursor -= 24L * 3600 * 1000 // 今天暂无记录：streak 从昨天起算不清零
+        var streak = 0
+        while (cursor in days) {
+            streak++
+            cursor -= 24L * 3600 * 1000
+        }
+        return streak
+    }
+
     // ---------- 操作状态 ----------
 
     private val _busy = MutableStateFlow(false)       // 判定/申诉/简报/周报/导入进行中
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private val _panelRefreshing = MutableStateFlow(false)  // 面板页下拉刷新中（v0.3.1 §1.2）
+    val panelRefreshing: StateFlow<Boolean> = _panelRefreshing.asStateFlow()
+
+    private val _reportRefreshing = MutableStateFlow(false) // 简报页下拉刷新中（v0.3.1 §1.2）
+    val reportRefreshing: StateFlow<Boolean> = _reportRefreshing.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null) // 错误/提示信息
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -223,18 +266,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 提交录入（统一入口）：
      * route=action → 判定写属性；route=thought → 写想法集；route=mixed → 两者都做。
      * 未配置 API key → 仅存草稿日志。
+     * v0.3.1 §2：可带最多 3 张图片附件，先复制进私有目录再关联条目；图片不上传 AI。
      */
-    fun submitEntry(rawText: String) {
+    fun submitEntry(rawText: String, imageUris: List<Uri> = emptyList()) {
         val text = rawText.trim()
         if (text.isEmpty() || _busy.value) return
         viewModelScope.launch {
             _busy.value = true
             try {
+                // 图片先落地私有目录（无论判定成败都不丢，v0.2.1 录入防丢精神延伸到图片）
+                val imagePaths = if (imageUris.isEmpty()) {
+                    emptyList()
+                } else {
+                    MediaFileStore.importImages(getApplication(), imageUris)
+                }
                 val key = settings.apiKey.first()
                 if (key.isBlank()) {
                     // 草稿：判定功能不可用但可存草稿日志（SPEC §5）；
                     // v0.2.1 修3：标记 pending，配置好 key 后可在今日日志点按重试，内容不丢
-                    insertPendingLog(text, "草稿：未配置 API Key，未判定。请到设置页填写后点按本条重试。")
+                    insertPendingLog(text, "草稿：未配置 API Key，未判定。请到设置页填写后点按本条重试。", imagePaths)
                     _message.value = "已存草稿（未配置 API Key，配置后可在今日日志点按重试）"
                     return@launch
                 }
@@ -244,7 +294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val focusTexts = db.focusItemDao().getActive().map { it.text }
                 val result = api.judge(text, snapshot, activeFocusItems = focusTexts)
                 result.onSuccess { outcome ->
-                    applyJudgeOutcome(text, outcome)
+                    applyJudgeOutcome(text, outcome, imagePaths)
                     _message.value = when (outcome.parsed.route.lowercase()) {
                         "thought" -> "已记入想法集"
                         "mixed" -> "已判定行动，并记入想法集"
@@ -253,7 +303,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }.onFailure { e ->
                     // v0.2.1 修3 录入防丢：判定失败也写入 ActionLog（judgeStatus=pending），
                     // 今日日志显示"判定失败 · 点按重试"，绝不让用户输入无声丢失
-                    insertPendingLog(text, "判定失败：${e.message ?: "网络错误"}")
+                    insertPendingLog(text, "判定失败：${e.message ?: "网络错误"}", imagePaths)
                     _message.value = "判定失败（${e.message ?: "网络错误"}），录入已保存，可在今日日志点按重试"
                 }
             } finally {
@@ -321,9 +371,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 写一条 pending 日志（判定失败/未配置 key 时的防丢落点） */
-    private suspend fun insertPendingLog(text: String, comment: String) {
-        db.actionLogDao().insert(
+    /** 写一条 pending 日志（判定失败/未配置 key 时的防丢落点）；v0.3.1：图片附件同步关联不丢 */
+    private suspend fun insertPendingLog(text: String, comment: String, imagePaths: List<String> = emptyList()) {
+        val logId = db.actionLogDao().insert(
             ActionLogEntity(
                 createdAt = System.currentTimeMillis(),
                 rawText = text,
@@ -334,23 +384,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 judgeStatus = "pending"
             )
         )
+        attachMedia(MediaEntity.OWNER_ACTION_LOG, logId, imagePaths)
     }
 
-    /** 判定成功的统一落点：AI 分流（想法集）+ 引擎本地算分 + 写日志 + 当前事项 + 叮横幅 + Widget 刷新 */
-    private suspend fun applyJudgeOutcome(text: String, outcome: DeepSeekClient.JudgmentOutcome) {
+    /** 把图片文件关联到条目（v0.3.1 §2：写 media 表，文件已在私有目录） */
+    private suspend fun attachMedia(ownerType: String, ownerId: Long, paths: List<String>) {
+        if (paths.isEmpty() || ownerId <= 0) return
+        val now = System.currentTimeMillis()
+        paths.forEach { path ->
+            db.mediaDao().insert(
+                MediaEntity(ownerType = ownerType, ownerId = ownerId, filePath = path, createdAt = now)
+            )
+        }
+    }
+
+    /** 判定成功的统一落点：AI 分流（想法集）+ 引擎本地算分 + 写日志 + 图片关联 + 当前事项 + 叮横幅 + Widget 刷新 */
+    private suspend fun applyJudgeOutcome(
+        text: String,
+        outcome: DeepSeekClient.JudgmentOutcome,
+        imagePaths: List<String> = emptyList()
+    ) {
         val parsed = outcome.parsed
         val route = parsed.route.lowercase()
         // 想法部分：thought / mixed 都写想法集（不写属性分）
+        var thoughtId: Long? = null
         if (route == "thought" || route == "mixed") {
-            saveThought(text)
+            thoughtId = saveThought(text)
         }
         var appliedDetail: AppliedDetail? = null
+        var logId: Long? = null
         // 行动部分：action / mixed 都走判定流程
         if (route != "thought") {
             // 引擎本地算分（绝不直接接受 AI 给的数值）
             val detail = engine.applyJudgment(parsed.judgments, parsed.hp)
             appliedDetail = detail
-            db.actionLogDao().insert(
+            logId = db.actionLogDao().insert(
                 ActionLogEntity(
                     createdAt = System.currentTimeMillis(),
                     rawText = text,
@@ -361,6 +429,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     judgeStatus = "done"
                 )
             )
+        }
+        // v0.3.1 §2：图片关联——行动优先挂 ActionLog；纯想法挂 Thought
+        // （mixed 归 ActionLog，避免一图两主导致级联删除互相干扰）
+        when {
+            logId != null -> attachMedia(MediaEntity.OWNER_ACTION_LOG, logId, imagePaths)
+            thoughtId != null -> attachMedia(MediaEntity.OWNER_THOUGHT, thoughtId, imagePaths)
         }
         // AI 建议新技能 → 弹窗待用户确认
         parsed.suggestSkill?.let { _pendingSkillSuggestion.value = it }
@@ -545,10 +619,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 写一条想法（可选定位：已授权则取大概地名，失败静默留空） */
-    private suspend fun saveThought(text: String) {
+    /** 写一条想法（可选定位：已授权则取大概地名，失败静默留空）；v0.3.1：返回新行 id 供图片关联 */
+    private suspend fun saveThought(text: String): Long {
         val place = LocationHelper.fetchCoarsePlace(getApplication())
-        db.thoughtDao().insert(
+        return db.thoughtDao().insert(
             ThoughtEntity(
                 createdAt = System.currentTimeMillis(),
                 text = text,
@@ -558,6 +632,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clusterLabel = null
             )
         )
+    }
+
+    // ---------- 想法左滑删除（v0.3.1 §1.2/§2：撤销窗口 + 级联删除图片） ----------
+
+    // 撤销窗口内的暂存：DB 行先删，图片文件等撤销期过了（或下一条删除覆盖）才真正删
+    private var pendingDeletedThought: ThoughtEntity? = null
+    private var pendingDeletedMedia: List<MediaEntity> = emptyList()
+
+    /** 左滑删除想法：删除想法行与其 media 记录（图片文件暂留，撤销可完整恢复） */
+    fun deleteThought(thought: ThoughtEntity) {
+        viewModelScope.launch {
+            purgePendingDeletion() // 上一条撤销窗口已过期，真正清理其图片文件
+            val media = db.mediaDao().getByOwner(MediaEntity.OWNER_THOUGHT, thought.id)
+            db.mediaDao().deleteByOwner(MediaEntity.OWNER_THOUGHT, thought.id)
+            db.thoughtDao().deleteById(thought.id)
+            pendingDeletedThought = thought
+            pendingDeletedMedia = media
+        }
+    }
+
+    /** 撤销删除：按原 id 恢复想法行与 media 记录（文件未被删，直接可显示） */
+    fun undoDeleteThought() {
+        val thought = pendingDeletedThought ?: return
+        val media = pendingDeletedMedia
+        pendingDeletedThought = null
+        pendingDeletedMedia = emptyList()
+        viewModelScope.launch {
+            db.thoughtDao().insert(thought) // REPLACE：原 id 恢复
+            media.forEach { db.mediaDao().insert(it) }
+            _message.value = "已撤销删除"
+        }
+    }
+
+    /** 撤销窗口结束：真正删除暂存的图片文件（Snackbar 超时/下一条删除时调用） */
+    fun purgePendingDeletion() {
+        val media = pendingDeletedMedia
+        pendingDeletedThought = null
+        pendingDeletedMedia = emptyList()
+        if (media.isEmpty()) return
+        viewModelScope.launch {
+            MediaFileStore.deleteFiles(media.map { it.filePath }) // 级联删除图片文件
+        }
+    }
+
+    // ---------- 下拉刷新（v0.3.1 §1.2） ----------
+
+    /** 面板页下拉刷新：补一次每日结算（幂等，跨天场景）+ 称号检查 + 小组件刷新；数据由 Room Flow 自动重载 */
+    fun refreshPanel() {
+        if (_panelRefreshing.value) return
+        viewModelScope.launch {
+            _panelRefreshing.value = true
+            try {
+                engine.settleIfNeeded() // 幂等：同一天只结算一次
+                checkTitlesWithDing()
+                PanelWidget().updateAll(getApplication())
+                delay(500) // 刷新指示最少停留，避免闪烁
+            } finally {
+                _panelRefreshing.value = false
+            }
+        }
+    }
+
+    /** 简报页下拉刷新：简报列表由 Room Flow 自动重载，此处补一次今日数据结算并保持刷新指示 */
+    fun refreshReports() {
+        if (_reportRefreshing.value) return
+        viewModelScope.launch {
+            _reportRefreshing.value = true
+            try {
+                engine.settleIfNeeded() // 幂等
+                delay(500)
+            } finally {
+                _reportRefreshing.value = false
+            }
+        }
     }
 
     // ---------- 申诉 ----------

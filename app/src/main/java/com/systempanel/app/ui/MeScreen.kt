@@ -30,6 +30,7 @@ import com.systempanel.app.engine.Targets
 import com.systempanel.app.ui.theme.PanelAccent
 import com.systempanel.app.ui.theme.PanelTextMain
 import com.systempanel.app.ui.theme.PanelTextSub
+import com.systempanel.app.ui.theme.PanelUp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,8 +67,8 @@ fun MeScreen(
     ) {
         Text(
             text = "我的",
-            color = PanelAccent,
-            fontSize = 18.sp,
+            color = PanelTextMain,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
 
@@ -117,7 +118,7 @@ private fun ScarcityCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "稀缺性指数",
-                    color = PanelAccent,
+                    color = PanelTextMain,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -130,7 +131,7 @@ private fun ScarcityCard(
                     Text(
                         text = "下次可评估：$nextDate",
                         color = PanelTextSub,
-                        fontSize = 11.sp
+                        fontSize = 12.sp
                     )
                 } else {
                     OutlinedButton(onClick = onEvaluate, enabled = !evaluating) {
@@ -147,21 +148,21 @@ private fun ScarcityCard(
                 Text(
                     text = "每月一次的 AI 组合稀缺度评估，尚未评估过",
                     color = PanelTextSub,
-                    fontSize = 13.sp
+                    fontSize = 12.sp
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = Targets.fmt(report.score), // 0-100，4 位小数
                         color = PanelTextMain,
-                        fontSize = 28.sp,
+                        fontSize = 44.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "/ 100",
                         color = PanelTextSub,
-                        fontSize = 13.sp
+                        fontSize = 12.sp
                     )
                 }
                 if (report.comment.isNotBlank()) {
@@ -169,7 +170,7 @@ private fun ScarcityCard(
                     Text(
                         text = report.comment,
                         color = PanelTextMain,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
                 }
@@ -177,7 +178,7 @@ private fun ScarcityCard(
                 Text(
                     text = "评估日期：${dateFormat.format(Date(report.evaluatedAt))}",
                     color = PanelTextSub,
-                    fontSize = 11.sp
+                    fontSize = 12.sp
                 )
             }
         }
@@ -195,7 +196,7 @@ private fun TitleWallCard(titles: List<TitleEntity>) {
             val unlockedCount = titles.count { it.unlockedAt != null }
             Text(
                 text = "称号墙（$unlockedCount / ${titles.size}）",
-                color = PanelAccent,
+                color = PanelTextMain,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -213,14 +214,14 @@ private fun TitleWallCard(titles: List<TitleEntity>) {
                             Text(
                                 text = "【${title.name}】",
                                 // 已解锁亮色 / 未解锁灰色
-                                color = if (unlocked) PanelAccent else PanelTextSub.copy(alpha = 0.6f),
-                                fontSize = 14.sp,
+                                color = if (unlocked) PanelUp else PanelTextSub.copy(alpha = 0.6f),
+                                fontSize = 15.sp,
                                 fontWeight = if (unlocked) FontWeight.Bold else FontWeight.Normal
                             )
                             Text(
                                 text = title.conditionDesc,
                                 color = PanelTextSub.copy(alpha = if (unlocked) 1f else 0.6f),
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -244,18 +245,18 @@ private fun EntryCard(icon: String, name: String, desc: String, onClick: () -> U
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(text = icon, color = PanelAccent, fontSize = 18.sp)
+            Text(text = icon, color = PanelTextSub, fontSize = 20.sp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = name,
                     color = PanelTextMain,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(text = desc, color = PanelTextSub, fontSize = 12.sp)
             }
-            Text(text = "›", color = PanelTextSub, fontSize = 16.sp)
+            Text(text = "›", color = PanelTextSub, fontSize = 15.sp)
         }
     }
 }

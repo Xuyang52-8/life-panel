@@ -18,8 +18,8 @@ android {
         applicationId = "com.systempanel.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.3.1"
     }
 
     buildTypes {
@@ -40,6 +40,11 @@ kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// Room autoMigration（v5→v6）需要导出 schema JSON 到源码目录
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
@@ -82,4 +87,7 @@ dependencies {
 
     // 定位：念叨模式可选地点（GMS FusedLocation，运行时失败自动降级 LocationManager）
     implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    // Coil：图片附件缩略图/大图加载（v0.3.1 §2，纯本地文件）
+    implementation("io.coil-kt:coil-compose:2.7.0")
 }

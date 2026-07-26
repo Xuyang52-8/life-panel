@@ -32,6 +32,7 @@ import com.systempanel.app.data.FocusItemEntity
 import com.systempanel.app.ui.theme.PanelAccent
 import com.systempanel.app.ui.theme.PanelDown
 import com.systempanel.app.ui.theme.PanelTextMain
+import com.systempanel.app.ui.theme.PanelUp
 import com.systempanel.app.ui.theme.PanelTextSub
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,8 +58,8 @@ fun FocusItemsScreen(viewModel: MainViewModel) {
     ) {
         Text(
             text = "当前事项",
-            color = PanelAccent,
-            fontSize = 18.sp,
+            color = PanelTextMain,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
@@ -72,7 +73,7 @@ fun FocusItemsScreen(viewModel: MainViewModel) {
             Text(
                 text = "还没有当前事项，去说一句你最近在忙什么吧",
                 color = PanelTextSub,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 modifier = Modifier.padding(top = 12.dp)
             )
         } else {
@@ -98,15 +99,15 @@ fun FocusItemsScreen(viewModel: MainViewModel) {
                         ) {
                             Text(
                                 text = if (active) "○" else "●",
-                                color = if (active) PanelAccent else PanelTextSub,
-                                fontSize = 14.sp
+                                color = if (active) PanelUp else PanelTextSub,
+                                fontSize = 15.sp
                             )
                             Spacer(Modifier.padding(start = 10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = item.text,
                                     color = if (active) PanelTextMain else PanelTextSub,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                                 )
                                 Text(
@@ -116,11 +117,11 @@ fun FocusItemsScreen(viewModel: MainViewModel) {
                                         "已完成 ${dateFormat.format(Date(item.updatedAt))}"
                                     },
                                     color = PanelTextSub,
-                                    fontSize = 11.sp
+                                    fontSize = 12.sp
                                 )
                             }
                             if (!active) {
-                                Text(text = "已完成", color = PanelTextSub, fontSize = 11.sp)
+                                Text(text = "已完成", color = PanelTextSub, fontSize = 12.sp)
                             }
                         }
                     }

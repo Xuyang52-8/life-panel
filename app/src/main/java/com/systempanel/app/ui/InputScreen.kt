@@ -8,9 +8,11 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,8 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,13 +43,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
 import com.systempanel.app.data.ActionLogEntity
+import com.systempanel.app.data.MediaEntity
+import com.systempanel.app.data.MediaFileStore
 import com.systempanel.app.engine.StatEngine
 import com.systempanel.app.engine.Targets
 import com.systempanel.app.ui.theme.PanelAccent
@@ -77,6 +86,18 @@ fun InputScreen(viewModel: MainViewModel) {
     var inputText by remember { mutableStateOf("") }
     var listening by remember { mutableStateOf(false) }
     var appealTarget by remember { mutableStateOf<ActionLogEntity?>(null) }
+
+    // v0.3.1 §2：图片附件——Photo Picker 多选（无需权限），最多 3 张，提交时复制入私有目录
+    var imageUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    val pickImages = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MediaFileStore.MAX_IMAGES_PER_ENTRY)
+    ) { uris -> if (uris.isNotEmpty()) imageUris = uris.take(MediaFileStore.MAX_IMAGES_PER_ENTRY) }
+
+    // 日志 id → 图片附件（今日日志缩略图展示）
+    val allMedia by viewModel.allMedia.collectAsState()
+    val mediaByLog = remember(allMedia) {
+        allMedia.filter { it.ownerType == MediaEntity.OWNER_ACTION_LOG }.groupBy { it.ownerId }
+    }
 
     // 语音识别器（中文 zh-CN）
     val speechRecognizer = remember {
@@ -158,7 +179,7 @@ fun InputScreen(viewModel: MainViewModel) {
                 Text(
                     text = "未配置 DeepSeek API Key，判定不可用（可存草稿）。请到「设置」页填写。",
                     color = PanelDown,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     modifier = Modifier.padding(12.dp)
                 )
             }
@@ -174,15 +195,56 @@ fun InputScreen(viewModel: MainViewModel) {
             placeholder = { Text("记录行为或念叨想法：锻炼、学习、熬夜、吐槽、计划……AI 自动分流") }
         )
 
+        // v0.3.1 §2：图片按钮（系统相册多选 ≤3 张）+ 已选缩略图（点 × 移除）
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = {
+                    pickImages.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                enabled = !busy
+            ) {
+                Text("🖼 图片（最多3张）", fontSize = 12.sp)
+            }
+            Spacer(Modifier.padding(start = 10.dp))
+            imageUris.forEach { uri ->
+                Box {
+                    AsyncImage(
+                        model = uri,
+                        contentDescription = "已选图片",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Text(
+                        text = "×",
+                        color = PanelDown,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clickable { imageUris = imageUris - uri }
+                            .padding(2.dp)
+                    )
+                }
+                Spacer(Modifier.padding(start = 6.dp))
+            }
+        }
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 提交按钮（AI 分流：行动判定 / 想法集）
+            // 提交按钮（AI 分流：行动判定 / 想法集；v0.3.1 文案"动作+收益"）
             Button(
                 onClick = {
-                    viewModel.submitEntry(inputText)
-                    if (apiKey.isNotBlank()) inputText = ""
+                    viewModel.submitEntry(inputText, imageUris)
+                    if (apiKey.isNotBlank()) {
+                        inputText = ""
+                        imageUris = emptyList() // 已提交的图片选择一并清空
+                    }
                 },
                 enabled = inputText.isNotBlank() && !busy
             ) {
@@ -192,14 +254,14 @@ fun InputScreen(viewModel: MainViewModel) {
                         strokeWidth = 2.dp
                     )
                 }
-                Text(if (busy) "判定中…" else "提交")
+                Text(if (busy) "判定中…" else "提交判定（AI 即刻评分）")
             }
             // 麦克风按钮（次要入口，语音识别不可用或权限被拒时降级为纯文字）
             OutlinedButton(onClick = { onMicClick() }, enabled = speechRecognizer != null) {
-                Text(if (listening) "■" else "🎙", fontSize = 13.sp)
+                Text(if (listening) "■" else "🎙", fontSize = 12.sp)
             }
             if (listening) {
-                Text("聆听中…", color = PanelAccent, fontSize = 13.sp)
+                Text("聆听中…", color = PanelUp, fontSize = 12.sp)
             }
         }
 
@@ -207,7 +269,7 @@ fun InputScreen(viewModel: MainViewModel) {
         Text(
             text = "今日日志",
             color = PanelTextSub,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold
         )
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -215,6 +277,7 @@ fun InputScreen(viewModel: MainViewModel) {
                 LogCard(
                     log = log,
                     attrNames = attrNames,
+                    media = mediaByLog[log.id] ?: emptyList(), // v0.3.1 §2：条目图片缩略图
                     onAppeal = { appealTarget = log },
                     onRetry = { viewModel.retryJudge(log.id) } // v0.2.1 修3：pending 点按重试
                 )
@@ -230,7 +293,7 @@ fun InputScreen(viewModel: MainViewModel) {
             text = {
                 Text(
                     text = "AI 建议创建技能「${suggestion.name}」\n${suggestion.reason}",
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     color = PanelTextSub
                 )
             },
@@ -255,7 +318,7 @@ fun InputScreen(viewModel: MainViewModel) {
                 Column {
                     Text(
                         text = "对「${log.rawText.take(30)}」的判定有异议？输入理由：",
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         color = PanelTextSub
                     )
                     Spacer(Modifier.height(8.dp))
@@ -282,11 +345,12 @@ fun InputScreen(viewModel: MainViewModel) {
     }
 }
 
-/** 单条日志卡片：原文、各 target 变动、旁白、申诉按钮；pending（判定失败）整卡可点按重试 */
+/** 单条日志卡片：原文、图片缩略图、各 target 变动、旁白、申诉按钮；pending（判定失败）整卡可点按重试 */
 @Composable
 private fun LogCard(
     log: ActionLogEntity,
     attrNames: Map<String, String>,
+    media: List<MediaEntity>,
     onAppeal: () -> Unit,
     onRetry: () -> Unit
 ) {
@@ -310,11 +374,11 @@ private fun LogCard(
                 Spacer(Modifier.weight(1f))
                 // 判定失败标记（点击本条即可重试）
                 if (pending) {
-                    Text("判定失败 · 点按重试", color = PanelDown, fontSize = 11.sp)
+                    Text("判定失败 · 点按重试", color = PanelDown, fontSize = 12.sp)
                 }
                 // 已申诉标记
                 if (log.appealed == 1) {
-                    Text("已终审", color = PanelAccent, fontSize = 11.sp)
+                    Text("已终审", color = PanelTextSub, fontSize = 12.sp)
                     Spacer(Modifier.weight(0.05f))
                 }
                 // 草稿/失败（未判定）不显示申诉按钮
@@ -325,7 +389,13 @@ private fun LogCard(
                 }
             }
             // 录入原文
-            Text(text = log.rawText, color = PanelTextMain, fontSize = 14.sp)
+            Text(text = log.rawText, color = PanelTextMain, fontSize = 15.sp)
+
+            // v0.3.1 §2：图片附件缩略图横排（点击看大图，可双指缩放）
+            if (media.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                MediaThumbnailRow(media)
+            }
 
             // 各 target 变动（涨跌着色）
             val detail = remember(log.appliedDeltasJson) {

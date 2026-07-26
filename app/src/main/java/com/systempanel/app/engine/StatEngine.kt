@@ -480,8 +480,66 @@ class StatEngine(
             }
             db.attributeDao().upsertAll(updated)
         }
+        // v0.3.1 §3：charm.sexual 每日被动修正（与衰减同批结算，settleIfNeeded 保证一天一次幂等）
+        applySexualLinkage(now)
         // v0.3 §1.1：每日衰减后重算竞争力指数
         refreshCompetitiveness(now)
+    }
+
+    // ---------- charm.sexual 间接联动（v0.3.1 §3，每日结算时执行） ----------
+
+    /**
+     * 性能力每日被动修正（与体质/精神联动，AI 判定契约不变仍可判定该 target）：
+     * - 体力组均值 ≥60 → +0.02/天（"体力充沛带动"）；<40 → −0.02/天（"体力亏虚拖累"）；中间 0
+     * - 精神 spirit.mood >85（亢奋）→ −0.01/天；<50（低迷）→ −0.01/天
+     * 每条修正写 DeltaRecord（target=charm.sexual，source=system，带原因），
+     * 由 settleIfNeeded 的"一天一次"保证幂等。数值钳制 0–100，计入 todayDelta。
+     */
+    suspend fun applySexualLinkage(now: Long = System.currentTimeMillis()) {
+        val attrs = db.attributeDao().getAll()
+        val sexual = db.attributeDao().getByTarget("charm.sexual") ?: return // 无该子项则跳过
+        val bodyAttrs = attrs.filter { it.groupKey == "body" }
+        if (bodyAttrs.isEmpty()) return
+        val bodyMean = bodyAttrs.map { it.value }.average()
+        val mood = attrs.firstOrNull { it.target == "spirit.mood" }?.value
+
+        // 逐条修正规则：(变动量, 原因)
+        val adjustments = mutableListOf<Pair<Double, String>>()
+        when {
+            bodyMean >= 60.0 -> adjustments.add(0.02 to "体力充沛带动+0.02")
+            bodyMean < 40.0 -> adjustments.add(-0.02 to "体力亏虚拖累−0.02")
+        }
+        if (mood != null) {
+            when {
+                mood > 85.0 -> adjustments.add(-0.01 to "精神亢奋损耗−0.01")
+                mood < 50.0 -> adjustments.add(-0.01 to "精神低迷损耗−0.01")
+            }
+        }
+        if (adjustments.isEmpty()) return
+
+        db.withTransaction {
+            var current = sexual
+            adjustments.forEach { (delta, reason) ->
+                val newValue = (current.value + delta).coerceIn(0.0, 100.0)
+                val applied = newValue - current.value // 钳制后的实际变动（贴边时不写 0 变动记录）
+                if (applied != 0.0) {
+                    current = current.copy(
+                        value = newValue,
+                        todayDelta = current.todayDelta + applied,
+                        updatedAt = now
+                    )
+                    db.attributeDao().update(current)
+                    record(
+                        target = "charm.sexual",
+                        delta = applied,
+                        source = SRC_SYSTEM,
+                        reason = reason,
+                        detailJson = "{\"kind\":\"sexual_linkage\",\"bodyMean\":$bodyMean,\"mood\":${mood ?: -1}}",
+                        now = now
+                    )
+                }
+            }
+        }
     }
 
     /** 当前每日衰减速率（用于"衰减中 −x.xxxx/天"提示；missedDays<3 返回 0） */

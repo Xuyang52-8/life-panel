@@ -57,8 +57,8 @@ fun InitImportScreen(viewModel: MainViewModel) {
     ) {
         Text(
             text = "导入个人评估档案",
-            color = PanelAccent,
-            fontSize = 18.sp,
+            color = PanelTextMain,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
@@ -89,7 +89,7 @@ fun InitImportScreen(viewModel: MainViewModel) {
                     strokeWidth = 2.dp
                 )
             }
-            Text(if (busy) "解析中…" else "解析档案")
+            Text(if (busy) "解析中…" else "导入评估档案（重建初始值）")
         }
     }
 
@@ -106,21 +106,21 @@ fun InitImportScreen(viewModel: MainViewModel) {
                                 Text(
                                     text = attrNames[v.target] ?: v.target,
                                     color = PanelTextMain,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = Targets.fmt(v.value.coerceIn(0.0, 100.0)),
-                                    color = PanelAccent,
-                                    fontSize = 13.sp
+                                    color = PanelTextMain,
+                                    fontSize = 12.sp
                                 )
                             }
                             if (v.evidence.isNotBlank()) {
                                 Text(
                                     text = "证据：${v.evidence}",
                                     color = PanelTextSub,
-                                    fontSize = 11.sp
+                                    fontSize = 12.sp
                                 )
                             }
                         }

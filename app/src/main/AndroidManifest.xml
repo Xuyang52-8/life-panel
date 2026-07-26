@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 通知（Android 13+ 动态申请） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 判定/申诉/称号成功反馈短震动（v0.3.1 §1.3） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- 申请加入电池优化白名单所需 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 屏幕使用统计（特殊权限，引导用户到系统设置开启） -->

@@ -110,7 +110,7 @@ private fun OnboardingStepApiKey(
 
     Text(
         text = "欢迎来到人生系统面板",
-        color = PanelAccent,
+        color = PanelTextMain,
         fontSize = 20.sp,
         fontWeight = FontWeight.Bold
     )
@@ -118,7 +118,7 @@ private fun OnboardingStepApiKey(
         text = "把你的日常行为变成可量化的属性。一切从一枚 DeepSeek API Key 开始" +
             "（到 platform.deepseek.com 免费申请，API 无需梯子）。",
         color = PanelTextSub,
-        fontSize = 13.sp,
+        fontSize = 12.sp,
         lineHeight = 19.sp
     )
     OutlinedTextField(
@@ -148,7 +148,7 @@ private fun OnboardingStepApiKey(
         Text(
             text = (if (result.success) "✓ " else "✗ ") + result.message,
             color = if (result.success) PanelUp else PanelDown,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             lineHeight = 18.sp
         )
     }
@@ -176,14 +176,14 @@ private fun OnboardingStepPermissions(
 
     Text(
         text = "把该开的权限开了",
-        color = PanelAccent,
+        color = PanelTextMain,
         fontSize = 20.sp,
         fontWeight = FontWeight.Bold
     )
     Text(
         text = "三条最关键：电池白名单保命、使用情况访问自动扣分、通知提醒。之后可在「设置 → 权限中心」补开。",
         color = PanelTextSub,
-        fontSize = 13.sp,
+        fontSize = 12.sp,
         lineHeight = 19.sp
     )
 
@@ -261,14 +261,14 @@ private fun OnboardingStepFirstEntry(
 
     Text(
         text = "说第一句话试试",
-        color = PanelAccent,
+        color = PanelTextMain,
         fontSize = 20.sp,
         fontWeight = FontWeight.Bold
     )
     Text(
         text = "比如：\"今天跑步 5 公里，晚上看了一小时书\"。AI 会自动判定属性变动。",
         color = PanelTextSub,
-        fontSize = 13.sp,
+        fontSize = 12.sp,
         lineHeight = 19.sp
     )
     OutlinedTextField(
@@ -293,7 +293,7 @@ private fun OnboardingStepFirstEntry(
         Text(
             text = (if (resultOk) "✓ " else "✗ ") + msg,
             color = if (resultOk) PanelUp else PanelDown,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             lineHeight = 18.sp
         )
     }
@@ -320,7 +320,7 @@ private fun OnboardingPermissionRow(
                 Text(
                     text = title,
                     color = PanelTextMain,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(text = desc, color = PanelTextSub, fontSize = 12.sp, lineHeight = 17.sp)

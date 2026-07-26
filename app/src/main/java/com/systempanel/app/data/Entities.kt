@@ -156,3 +156,23 @@ data class ScarcityReportEntity(
     val comment: String,           // AI 一句评语（组合稀缺度视角，冷静不吹捧）
     val evaluatedAt: Long          // 评估时间戳
 )
+
+/**
+ * 图片附件实体（v0.3.1 §2，DB v6 新增表，autoMigration 5→6）：
+ * 录入/想法可带最多 3 张图片，图片复制到 App 私有目录 files/media/（UUID 文件名），
+ * filePath 存绝对路径；图片纯本地存档展示，不上传 AI。
+ * 删除所属条目时级联删除本表记录与图片文件。
+ */
+@Entity(tableName = "media")
+data class MediaEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ownerType: String,         // 所属条目类型：actionLog / thought
+    val ownerId: Long,             // 所属条目主键 id
+    val filePath: String,          // 私有目录内图片绝对路径
+    val createdAt: Long
+) {
+    companion object {
+        const val OWNER_ACTION_LOG = "actionLog" // 行动日志附件
+        const val OWNER_THOUGHT = "thought"      // 想法附件
+    }
+}

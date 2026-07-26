@@ -78,7 +78,7 @@ fun SettingsScreen(
             Column(Modifier.padding(16.dp)) {
                 Text(
                     text = "DeepSeek API Key",
-                    color = PanelAccent,
+                    color = PanelTextMain,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -114,7 +114,7 @@ fun SettingsScreen(
                             viewModel.testConnection()
                         },
                         enabled = savedKey.isNotBlank() && connTest?.running != true
-                    ) { Text(if (connTest?.running == true) "测试中…" else "测试连接") }
+                    ) { Text(if (connTest?.running == true) "测试中…" else "测试连接（1秒验证Key）") }
                 }
                 // 测试结果：成功绿勾 / 失败人话主文案 + 可展开"查看详情"
                 connTest?.takeIf { !it.running }?.let { result ->
@@ -122,13 +122,13 @@ fun SettingsScreen(
                     Text(
                         text = (if (result.success) "✓ " else "✗ ") + result.message,
                         color = if (result.success) PanelUp else PanelDown,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
                     if (!result.success && result.detail.isNotBlank()) {
                         Text(
                             text = if (detailOpen) "收起详情 ▲" else "查看详情 ▼",
-                            color = PanelAccent,
+                            color = PanelTextMain,
                             fontSize = 12.sp,
                             modifier = Modifier
                                 .clickable { detailOpen = !detailOpen }
@@ -138,7 +138,7 @@ fun SettingsScreen(
                             Text(
                                 text = result.detail,
                                 color = PanelTextSub,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 lineHeight = 15.sp
                             )
                         }
@@ -169,15 +169,15 @@ fun SettingsScreen(
                     Text(
                         text = "留空则沿用当前；一般无需修改",
                         color = PanelTextSub,
-                        fontSize = 11.sp
+                        fontSize = 12.sp
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 // 「高级」折叠：Base URL（修1）
                 Text(
                     text = if (advancedOpen) "高级 ▲" else "高级 ▼",
-                    color = PanelAccent,
-                    fontSize = 13.sp,
+                    color = PanelTextMain,
+                    fontSize = 12.sp,
                     modifier = Modifier
                         .clickable { advancedOpen = !advancedOpen }
                         .padding(vertical = 4.dp)
@@ -208,7 +208,7 @@ fun SettingsScreen(
             Column(Modifier.padding(16.dp)) {
                 Text(
                     text = "主题",
-                    color = PanelAccent,
+                    color = PanelTextMain,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -253,13 +253,13 @@ fun SettingsScreen(
             Column(Modifier.padding(16.dp)) {
                 Text(
                     text = "关于",
-                    color = PanelAccent,
+                    color = PanelTextMain,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(6.dp))
-                Text("人生系统面板", color = PanelTextMain, fontSize = 14.sp)
-                Text("版本号 0.2.1", color = PanelTextSub, fontSize = 12.sp)
+                Text("人生系统面板", color = PanelTextMain, fontSize = 15.sp)
+                Text("版本号 0.3.1", color = PanelTextSub, fontSize = 12.sp)
             }
         }
 
@@ -282,7 +282,7 @@ private fun EntryCard(title: String, desc: String, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    color = PanelAccent,
+                    color = PanelTextMain,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )

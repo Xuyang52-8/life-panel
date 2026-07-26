@@ -71,19 +71,19 @@ fun WealthScreen(viewModel: MainViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "财富账户",
-                color = PanelAccent,
-                fontSize = 18.sp,
+                color = PanelTextMain,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = { showAdd = true }) {
-                Text("＋添加账户", color = PanelAccent, fontSize = 13.sp)
+                Text("＋添加账户", color = PanelAccent, fontSize = 12.sp)
             }
         }
         Text(
             text = "净资产  ¥${String.format("%.2f", accounts.sumOf { it.balance })}（三桶总和）",
             color = PanelTextMain,
-            fontSize = 14.sp
+            fontSize = 15.sp
         )
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -94,7 +94,7 @@ fun WealthScreen(viewModel: MainViewModel) {
                     Text(
                         text = "$label  ¥${String.format("%.2f", bucketAccounts.sumOf { it.balance })}",
                         color = PanelTextSub,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 4.dp)
                     )
@@ -120,7 +120,7 @@ fun WealthScreen(viewModel: MainViewModel) {
                     Text(
                         text = "调整日志",
                         color = PanelTextSub,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 8.dp)
                     )
@@ -136,7 +136,7 @@ fun WealthScreen(viewModel: MainViewModel) {
                             fontSize = 12.sp
                         )
                         if (log.note.isNotBlank()) {
-                            Text(text = log.note, color = PanelTextSub, fontSize = 11.sp)
+                            Text(text = log.note, color = PanelTextSub, fontSize = 12.sp)
                         }
                     }
                 }
@@ -168,7 +168,7 @@ fun WealthScreen(viewModel: MainViewModel) {
                             Text(
                                 text = label,
                                 color = if (selected) PanelAccent else PanelTextSub,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                 modifier = Modifier
                                     .clickable { bucket = key }
@@ -283,20 +283,20 @@ private fun AccountCard(
                 Text(
                     text = account.name,
                     color = PanelTextMain,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = bucketLabel(account.bucket),
                     color = PanelTextSub,
-                    fontSize = 11.sp
+                    fontSize = 12.sp
                 )
             }
             Spacer(Modifier.weight(1f))
             Text(
                 text = "¥${String.format("%.2f", account.balance)}",
                 color = if (account.balance >= 0) PanelTextMain else PanelDown,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
             // 删除入口（点击进确认弹窗）

@@ -71,6 +71,10 @@ interface ActionLogDao {
 
     @Update
     suspend fun update(entity: ActionLogEntity)
+
+    /** 全部日志的创建时间（v0.3.1：面板"连续记录天数"streak 计算用，只要时间戳） */
+    @Query("SELECT createdAt FROM action_logs")
+    fun observeAllCreatedAt(): Flow<List<Long>>
 }
 
 /** 每日简报 DAO */
@@ -136,6 +140,29 @@ interface ThoughtDao {
 
     @Update
     suspend fun update(entity: ThoughtEntity)
+
+    /** 删除想法（v0.3.1：想法列表左滑删除，媒体附件由 ViewModel 级联处理） */
+    @Query("DELETE FROM thoughts WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+/** 图片附件 DAO（v0.3.1 §2） */
+@Dao
+interface MediaDao {
+    /** 全部附件（想法 Tab 相册网格用，按时间倒序） */
+    @Query("SELECT * FROM media ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<MediaEntity>>
+
+    /** 某条目的附件（日志/想法条目缩略图展示用） */
+    @Query("SELECT * FROM media WHERE ownerType = :ownerType AND ownerId = :ownerId ORDER BY id ASC")
+    suspend fun getByOwner(ownerType: String, ownerId: Long): List<MediaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: MediaEntity): Long
+
+    /** 删除某条目的全部附件记录（级联删除用，文件由 ViewModel 删） */
+    @Query("DELETE FROM media WHERE ownerType = :ownerType AND ownerId = :ownerId")
+    suspend fun deleteByOwner(ownerType: String, ownerId: Long)
 }
 
 /** 想法周报 DAO */

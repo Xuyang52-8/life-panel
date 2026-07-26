@@ -84,15 +84,15 @@ fun AttributeDetailScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = Targets.groupDisplayName(groupKey),
-                color = PanelAccent,
-                fontSize = 18.sp,
+                color = PanelTextMain,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.weight(1f))
             // 技能为动态列表：技能组提供"＋添加技能"
             if (groupKey == "skill") {
                 OutlinedButton(onClick = { showAddSkill = true }) {
-                    Text("＋添加技能", color = PanelAccent, fontSize = 13.sp)
+                    Text("＋添加技能", color = PanelAccent, fontSize = 12.sp)
                 }
             }
         }
@@ -112,7 +112,7 @@ fun AttributeDetailScreen(
                 Text(
                     text = "变动时间线",
                     color = PanelTextSub,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(top = 6.dp)
                 )
@@ -215,7 +215,7 @@ private fun SubAttrCard(attr: AttributeEntity, onClick: (() -> Unit)?) {
                 Text(
                     text = attr.displayName,
                     color = PanelTextMain,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.width(96.dp)
                 )
@@ -229,7 +229,7 @@ private fun SubAttrCard(attr: AttributeEntity, onClick: (() -> Unit)?) {
                 Text(
                     text = Targets.fmt(attr.value), // 4 位小数
                     color = PanelTextMain,
-                    fontSize = 14.sp
+                    fontSize = 15.sp
                 )
             }
             Row(
@@ -250,10 +250,10 @@ private fun SubAttrCard(attr: AttributeEntity, onClick: (() -> Unit)?) {
                 Spacer(Modifier.weight(1f))
                 // 断档警告
                 if (attr.missedDays == 2) {
-                    Text("已冻结2天，明日开始衰减", color = PanelDown, fontSize = 11.sp)
+                    Text("已冻结2天，明日开始衰减", color = PanelDown, fontSize = 12.sp)
                 } else if (attr.missedDays >= 3) {
                     val rate = 0.05 * Math.pow((attr.missedDays - 2).toDouble(), 1.2)
-                    Text("衰减中 −${Targets.fmt(rate)}/天", color = PanelDown, fontSize = 11.sp)
+                    Text("衰减中 −${Targets.fmt(rate)}/天", color = PanelDown, fontSize = 12.sp)
                 }
             }
         }
@@ -290,14 +290,14 @@ private fun DeltaRecordRow(record: DeltaRecordEntity, names: Map<String, String>
                 Text(
                     text = timePlace,
                     color = PanelTextSub,
-                    fontSize = 11.sp
+                    fontSize = 12.sp
                 )
                 Spacer(Modifier.width(8.dp))
                 // 来源标签
                 Text(
                     text = sourceLabel(record.source),
-                    color = PanelAccent,
-                    fontSize = 11.sp
+                    color = PanelTextSub,
+                    fontSize = 12.sp
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -309,7 +309,7 @@ private fun DeltaRecordRow(record: DeltaRecordEntity, names: Map<String, String>
                 Text(
                     text = "$sign${Targets.fmt(record.delta)}",
                     color = deltaColor,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -326,7 +326,7 @@ private fun DeltaRecordRow(record: DeltaRecordEntity, names: Map<String, String>
                 Text(
                     text = record.detailJson,
                     color = PanelTextSub.copy(alpha = 0.7f),
-                    fontSize = 10.sp
+                    fontSize = 12.sp
                 )
             }
         }

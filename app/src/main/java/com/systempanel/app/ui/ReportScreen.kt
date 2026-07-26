@@ -14,8 +14,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.systempanel.app.data.DailyReportEntity
-import com.systempanel.app.ui.theme.PanelAccent
 import com.systempanel.app.ui.theme.PanelTextMain
 import com.systempanel.app.ui.theme.PanelTextSub
 import java.text.SimpleDateFormat
@@ -39,10 +40,13 @@ import java.util.Locale
  * 简报页（SPEC §6.4）：
  * 今日简报卡片（无则显示"生成今日简报"按钮）+ 历史简报列表（日期倒序，点击展开全文）。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReportScreen(viewModel: MainViewModel) {
     val reports by viewModel.reports.collectAsState()
     val busy by viewModel.busy.collectAsState()
+    // v0.3.1 §1.2：下拉刷新（列表重载）
+    val refreshing by viewModel.reportRefreshing.collectAsState()
 
     val todayStr = remember {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -50,6 +54,12 @@ fun ReportScreen(viewModel: MainViewModel) {
     val todayReport = reports.firstOrNull { it.date == todayStr }
     val history = reports.filter { it.date != todayStr }
 
+    // 下拉刷新：触发简报列表重载（v0.3.1 §1.2）
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { viewModel.refreshReports() },
+        modifier = Modifier.fillMaxSize()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -64,8 +74,8 @@ fun ReportScreen(viewModel: MainViewModel) {
             Column(Modifier.padding(16.dp)) {
                 Text(
                     text = "今日简报 · $todayStr",
-                    color = PanelAccent,
-                    fontSize = 15.sp,
+                    color = PanelTextMain,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(10.dp))
@@ -73,7 +83,7 @@ fun ReportScreen(viewModel: MainViewModel) {
                     Text(
                         text = todayReport.content,
                         color = PanelTextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         lineHeight = 22.sp
                     )
                     Spacer(Modifier.height(10.dp))
@@ -85,7 +95,7 @@ fun ReportScreen(viewModel: MainViewModel) {
                     Text(
                         text = "今日简报尚未生成。",
                         color = PanelTextSub,
-                        fontSize = 13.sp
+                        fontSize = 12.sp
                     )
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = { viewModel.generateTodayReport() }, enabled = !busy) {
@@ -95,7 +105,8 @@ fun ReportScreen(viewModel: MainViewModel) {
                                 strokeWidth = 2.dp
                             )
                         }
-                        Text(if (busy) "生成中…" else "生成今日简报")
+                        // v0.3.1 §1.5：文案"动作+收益"
+                        Text(if (busy) "生成中…" else "生成今日简报（看今日涨跌）")
                     }
                 }
             }
@@ -106,7 +117,7 @@ fun ReportScreen(viewModel: MainViewModel) {
             Text(
                 text = "历史简报",
                 color = PanelTextSub,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -116,6 +127,7 @@ fun ReportScreen(viewModel: MainViewModel) {
             }
         }
     }
+    } // PullToRefreshBox
 }
 
 /** 历史简报卡片：默认折叠（显示前 2 行），点击展开全文 */
@@ -131,23 +143,23 @@ private fun HistoryReportCard(report: DailyReportEntity) {
         Column(Modifier.padding(14.dp)) {
             Text(
                 text = report.date,
-                color = PanelAccent,
-                fontSize = 13.sp,
+                color = PanelTextMain,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = report.content,
                 color = PanelTextMain,
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
                 maxLines = if (expanded) Int.MAX_VALUE else 2
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (expanded) "收起" else "展开全文",
                 color = PanelTextSub,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.End)
             )
         }

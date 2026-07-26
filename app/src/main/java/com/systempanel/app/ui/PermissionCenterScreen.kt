@@ -78,8 +78,8 @@ fun PermissionCenterScreen() {
     ) {
         Text(
             text = "权限中心",
-            color = PanelAccent,
-            fontSize = 18.sp,
+            color = PanelTextMain,
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
@@ -275,7 +275,7 @@ private fun PermissionItem(
                         false -> PanelDown
                         null -> PanelTextSub
                     },
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(end = 10.dp)
                 )
@@ -283,7 +283,7 @@ private fun PermissionItem(
                     Text(
                         text = title,
                         color = if (granted == null || !enabled) PanelTextSub else PanelTextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(

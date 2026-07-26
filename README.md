@@ -1,9 +1,17 @@
-# 人生系统面板 · v0.3.0
+# 人生系统面板 · v0.3.1
 
 把你的日常行为转化为可量化的属性系统：AI 判定行为并分流念叨，本地引擎算分，逆水行舟每日结算，健康数据与屏幕使用自动同步。
 
-- 包名：`com.systempanel.app`　版本：0.3.0（versionCode 4）　minSdk 26 / targetSdk 36
-- 技术栈：Kotlin + Jetpack Compose + Glance Widget + Room + DataStore + WorkManager + OkHttp + kotlinx.serialization + Health Connect + GMS 定位 + SpeechRecognizer
+- 包名：`com.systempanel.app`　版本：0.3.1（versionCode 5）　minSdk 26 / targetSdk 36
+- 技术栈：Kotlin + Jetpack Compose + Glance Widget + Room（autoMigration）+ DataStore + WorkManager + OkHttp + kotlinx.serialization + Coil + Health Connect + GMS 定位 + SpeechRecognizer
+
+## v0.3.1 更新点
+
+> ✅ **数据保留**：数据库升级到 version 6，首次改用 **Room autoMigration(5→6)**——仅新增 `media` 图片附件表（`CREATE TABLE`），**从 v0.3.0 升级不再清空任何数据**；破坏性迁移仅作其它版本跳跃的兜底。
+
+1. **UI 军规适配**：首屏经验条下方新增两个实时数字「今日已记录 X 条 · 连续记录 X 天」（今日 ActionLog+Thought 合计 / 最近连续有记录天数，今天暂无记录则从昨天起算不清零）；想法列表**左滑删除**（滑出红色「删除」底，弹撤销 Snackbar，超时未撤销才级联删除图片文件）；面板页/简报页**下拉刷新**（面板：补结算+小组件刷新；简报：列表重载）；判定/申诉/称号成功时**短震动 50ms**（VIBRATE 权限，API31+ 走 VibratorManager）；叮横幅加入 0.85→1 缩放微动画；视觉审计——主色收敛为仅关键 CTA（记忆笔大圆钮/主要按钮/选中态/核心图表），静态标题一律正文色；全 App 字号规范为 4 级（特大数字 44sp / 标题 20sp / 正文 15sp / 辅助 12sp）；按钮文案「动作+收益」化：「提交判定（AI 即刻评分）」「生成今日简报（看今日涨跌）」「测试连接（1秒验证Key）」「导入评估档案（重建初始值）」「生成本周想法周报（看穿自己）」。
+2. **图片附件（想法/录入）**：新表 `MediaEntity`（ownerType=actionLog/thought + ownerId + filePath + createdAt）；录入页输入框下方「图片」按钮调起系统 Photo Picker 多选（≤3 张，无需权限），图片复制入 App 私有目录 `files/media/`（UUID 文件名）；提交后与 ActionLog/Thought 关联（mixed 归 ActionLog，避免一图两主），判定失败/草稿防丢同样保留图片；今日日志与想法时间线条目显示缩略图横排，点击看全屏大图（双指缩放 1x–5x + 拖拽平移）；想法 Tab 顶部「时间流｜相册」切换，相册为全部图片 3 列网格，点击看大图及所属条目；**图片纯本地存档展示，不上传 AI**。
+3. **charm.sexual 每日被动修正**（每日结算时同批执行，settleIfNeeded 保证一天一次幂等）：体力组均值 ≥60 → +0.02/天（「体力充沛带动+0.02」）、<40 → −0.02/天（「体力亏虚拖累−0.02」）；spirit.mood >85（亢奋）→ −0.01/天（「精神亢奋损耗−0.01」）、<50（低迷）→ −0.01/天（「精神低迷损耗−0.01」）；每条写 DeltaRecord（target=charm.sexual，source=system，带原因），详情页时间线可见；AI 判定契约不变（仍可判定该 target，提示词保持「与体质精神联动」说明）。
 
 ## v0.3.0 更新点
 
